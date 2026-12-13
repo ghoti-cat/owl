@@ -39,6 +39,7 @@ import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { errorMessage, formatMediaSummary } from '../utils/format';
 import {
+  cameraStatus,
   formatCameraMode,
   formatCameraProtocol,
   formatCameraState,
@@ -303,7 +304,7 @@ export function CamerasPage() {
   const renderTelemetry = (cam: Camera) => {
     const rt = cam.runtime;
     if (!rt) return '—';
-    const stateLabel = formatCameraState(t, rt.privacy_active ? 'privacy' : rt.state || 'offline');
+    const status = cameraStatus(cam);
     const summary = formatMediaSummary({
       videoCodec: rt.video_codec,
       audioCodec: rt.audio_codec,
@@ -315,15 +316,19 @@ export function CamerasPage() {
     const transcodeBadge = formatTranscodeBadge(t, rt);
     const showLastError =
       Boolean(rt.last_error) &&
-      ['offline', 'error', 'reconnecting', 'connecting'].includes((rt.state || '').toLowerCase());
+      ['offline', 'error', 'reconnecting', 'connecting'].includes(status.key);
 
     return (
       <Stack spacing={0.25}>
         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Typography variant="body2" fontWeight={600}>
-            {stateLabel}
+          <Typography
+            variant="body2"
+            fontWeight={600}
+            color={status.color === 'default' ? 'text.secondary' : `${status.color}.main`}
+          >
+            {formatCameraState(t, status.key)}
           </Typography>
-          {transcodeBadge && <MonoBadge value={transcodeBadge} tone="warning" />}
+          {transcodeBadge && <MonoBadge value={transcodeBadge} />}
         </Stack>
         {summary && (
           <Typography variant="caption" color="text.secondary">

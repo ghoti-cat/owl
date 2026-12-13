@@ -419,6 +419,12 @@ function HoverCursorOverlay({ hoverPct, hoverMs }: { hoverPct: number; hoverMs: 
   );
 }
 
+function trackDotColor(recordings: RecordingSegment[]): string {
+  if (recordings.some((seg) => seg.status === 'recording')) return '#ef4444';
+  if (recordings.some((seg) => seg.status === 'completed')) return '#00b894';
+  return recordings.length ? '#fbbf24' : '#94a3b8';
+}
+
 function TrackRow({
   track,
   isMobile,
@@ -436,7 +442,6 @@ function TrackRow({
 }) {
   const { t } = useI18n();
   const windowEndMs = windowStartMs + windowMs;
-  const hasActiveRecording = track.recordings.some((seg) => seg.status === 'recording');
 
   return (
     <Box
@@ -475,7 +480,7 @@ function TrackRow({
             height: 6,
             borderRadius: '50%',
             flexShrink: 0,
-            bgcolor: hasActiveRecording ? '#ef4444' : '#00b894',
+            bgcolor: trackDotColor(track.recordings),
           }}
         />
         <Typography

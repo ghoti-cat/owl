@@ -33,9 +33,18 @@ interface TopBarProps {
   leading?: ReactNode;
   trailing?: ReactNode;
   hideControls?: boolean;
+  hasSidebar?: boolean;
 }
 
-export function TopBar({ leading, trailing, hideControls = false }: TopBarProps) {
+export function TopBar({
+  leading,
+  trailing,
+  hideControls = false,
+  hasSidebar = false,
+}: TopBarProps) {
+  // Center the 26px logo on the sidebar icons, 39px from the left edge.
+  const brandInset = hasSidebar ? 26 : 12;
+
   return (
     <AppBar
       position="sticky"
@@ -54,7 +63,7 @@ export function TopBar({ leading, trailing, hideControls = false }: TopBarProps)
         disableGutters
         sx={{
           minHeight: 56,
-          pl: 'max(12px, env(safe-area-inset-left, 0px))',
+          pl: `max(${brandInset}px, env(safe-area-inset-left, 0px))`,
           pr: {
             xs: 'max(12px, env(safe-area-inset-right, 0px))',
             md: 'max(20px, env(safe-area-inset-right, 0px))',

@@ -118,6 +118,24 @@ export function formatCameraProtocol(t: TranslateFn, protocol: CameraProtocol): 
   return t(PROTOCOL_KEYS[protocol] ?? 'protocol.rtsp');
 }
 
+export function cameraStatus({ mode, runtime }: Camera): {
+  key: string;
+  color: 'default' | 'success' | 'warning' | 'error';
+} {
+  const key = runtime?.state?.trim().toLowerCase();
+  if (mode === 'disabled' || key === 'disabled') return { key: 'disabled', color: 'default' };
+  if (runtime?.privacy_active || key === 'privacy') return { key: 'privacy', color: 'warning' };
+  if (key === 'online' || key === 'streaming') return { key: 'online', color: 'success' };
+  if (key === 'recording') return { key, color: 'success' };
+  if (key === 'connecting' || key === 'reconnecting') return { key, color: 'warning' };
+  // On-demand streams stop when the last viewer leaves.
+  if (key === 'offline' && mode === 'watch_only' && !runtime?.last_error && !runtime?.viewers) {
+    return { key, color: 'default' };
+  }
+  if (key === 'offline' || key === 'error') return { key, color: 'error' };
+  return { key: key || '—', color: 'default' };
+}
+
 export function formatCameraState(t: TranslateFn, state: string): string {
   const key = STATE_KEYS[state.toLowerCase()];
   return key ? t(key) : state;

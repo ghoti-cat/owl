@@ -849,14 +849,15 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     });
 
     const user = userEvent.setup();
-    const { unmount } = renderWithProviders(
+    const tile = (state: string) => (
       <LiveCameraTile
-        camera={makeCamera('recording')}
+        camera={makeCamera(state)}
         streamToken="st_tok"
         isAdmin
         onOpenControl={() => undefined}
-      />,
+      />
     );
+    const { unmount, rerender } = renderWithProviders(tile('recording'));
 
     const subButton = screen.getByRole('button', { name: 'SUB' });
     const mainButton = screen.getByRole('button', { name: 'MAIN' });
@@ -874,6 +875,14 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
       expect(mainButton).toHaveAttribute('aria-pressed', 'false');
       expect(screen.getByText('LIVE')).toBeInTheDocument();
     });
+
+    rerender(tile('reconnecting'));
+    expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
+    expect(screen.getByText('RECONNECTING').closest('.MuiChip-root')).toHaveClass(
+      'MuiChip-colorWarning',
+    );
+    rerender(tile('offline'));
+    expect(screen.getByText('OFFLINE').closest('.MuiChip-root')).toHaveClass('MuiChip-colorError');
 
     unmount();
   });

@@ -7,7 +7,7 @@ import Button from '@mui/material/Button';
 import ButtonBase from '@mui/material/ButtonBase';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
-import Chip, { type ChipProps } from '@mui/material/Chip';
+import Chip from '@mui/material/Chip';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
@@ -36,18 +36,14 @@ import { api, buildEventSnapshotUrl } from '../api/client';
 import type { CameraEvent, EventDetection } from '../api/types';
 import { useAuth } from '../auth/context';
 import { EmptyState, LoadingSpinner } from '../components/common/AsyncTableContainer';
+import { EventBadges } from '../components/common/EventBadges';
 import { FormDialog } from '../components/common/FormDialog';
 import { useNotify } from '../components/common/notificationContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { errorMessage, formatDateTime, localDateInputValue } from '../utils/format';
-import {
-  AI_QUICK_LABELS,
-  findCameraName,
-  formatEventSource,
-  formatEventType,
-} from '../utils/labels';
+import { AI_QUICK_LABELS, findCameraName, formatEventType } from '../utils/labels';
 import {
   useConfirmAction,
   useLastTruthy,
@@ -73,12 +69,6 @@ const EVENT_TYPES = [
   'webhook',
   'system',
 ] as const;
-
-const SOURCE_CHIP_COLORS: Record<string, ChipProps['color']> = {
-  yolo: 'secondary',
-  tapo: 'info',
-  onvif: 'primary',
-};
 
 function formatDetectionLabel(det: EventDetection): string {
   const clean = det.label.trim();
@@ -180,13 +170,7 @@ function EventSnapshotModal({
                 }}
               />
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                <Chip size="small" color="primary" label={formatEventType(t, active.event.type)} />
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  color={SOURCE_CHIP_COLORS[active.event.source.toLowerCase()] ?? 'default'}
-                  label={formatEventSource(t, active.event.source)}
-                />
+                <EventBadges event={active.event} />
                 <Typography variant="caption" color="text.secondary">
                   {formatDateTime(active.event.occurred_at, locale)}
                 </Typography>
@@ -441,13 +425,7 @@ export function EventsPage() {
                       <Typography variant="subtitle2">
                         {findCameraName(cameras, evt.camera_id, evt.camera_name)}
                       </Typography>
-                      <Chip size="small" color="primary" label={formatEventType(t, evt.type)} />
-                      <Chip
-                        size="small"
-                        variant={evt.source.toLowerCase() === 'yolo' ? 'filled' : 'outlined'}
-                        color={SOURCE_CHIP_COLORS[evt.source.toLowerCase()] ?? 'default'}
-                        label={formatEventSource(t, evt.source)}
-                      />
+                      <EventBadges event={evt} />
                       <Typography variant="caption" color="text.secondary">
                         {formatDateTime(evt.occurred_at, locale)}
                       </Typography>

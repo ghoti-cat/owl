@@ -21,7 +21,7 @@ import { buildSnapshotUrl } from '../../api/client';
 import type { Camera } from '../../api/types';
 import { useI18n } from '../../i18n/context';
 import { MONO_FONT_FAMILY } from '../../theme/palette';
-import { formatCameraProtocol } from '../../utils/labels';
+import { cameraStatus, formatCameraProtocol, formatCameraState } from '../../utils/labels';
 
 export type RecordingSyncMode = 'single' | 'multi';
 
@@ -37,13 +37,12 @@ interface RecordingCameraSelectorProps {
   onAddToSync: (cameraId: string) => void;
 }
 
-function statusDotColor(camera: Camera): string {
-  const state = (camera.runtime?.state ?? '').toLowerCase();
-  if (state === 'recording') return '#ef4444';
-  if (state === 'online' || state === 'streaming') return '#10b981';
-  if (state === 'connecting' || state === 'reconnecting' || state === 'privacy') return '#f59e0b';
-  return '#64748b';
-}
+const DOT_COLORS = {
+  success: '#10b981',
+  warning: '#f59e0b',
+  error: '#f87171',
+  default: '#94a3b8',
+};
 
 function CameraThumbnail({
   showFallback,
@@ -73,10 +72,8 @@ function CameraThumbnail({
       />
     );
   }
-  if (isOffline) {
-    return <VideocamOffOutlinedIcon sx={{ fontSize: 24, color: 'rgba(148, 184, 176, 0.5)' }} />;
-  }
-  return <VideocamOutlinedIcon sx={{ fontSize: 24, color: 'rgba(0, 184, 148, 0.65)' }} />;
+  const Icon = isOffline ? VideocamOffOutlinedIcon : VideocamOutlinedIcon;
+  return <Icon sx={{ fontSize: 24, color: 'rgba(148, 163, 184, 0.65)' }} />;
 }
 
 function CameraPreviewCard({
@@ -103,12 +100,11 @@ function CameraPreviewCard({
   const { t } = useI18n();
   const [imgFailed, setImgFailed] = useState(false);
 
-  const state = (camera.runtime?.state ?? '').toLowerCase();
-  const isOffline =
-    camera.mode === 'disabled' || state === 'disabled' || state === 'offline' || state === 'error';
-  const showFallback = imgFailed || isOffline || Boolean(camera.runtime?.privacy_active);
+  const { key: state, color } = cameraStatus(camera);
+  const isOffline = state === 'disabled' || state === 'offline' || state === 'error';
+  const showFallback = imgFailed || isOffline || state === 'privacy';
   const snapshotUrl = buildSnapshotUrl(camera.id, streamToken);
-  const dotColor = statusDotColor(camera);
+  const dotColor = state === 'recording' ? '#ef4444' : DOT_COLORS[color];
   const protocolLabel = formatCameraProtocol(t, camera.protocol);
 
   return (
@@ -185,6 +181,7 @@ function CameraPreviewCard({
           />
 
           <Box
+            title={formatCameraState(t, state)}
             sx={{
               position: 'absolute',
               top: 6,
@@ -192,7 +189,8 @@ function CameraPreviewCard({
               width: 8,
               height: 8,
               borderRadius: '50%',
-              bgcolor: dotColor,
+              bgcolor: color === 'error' ? '#0b1413' : dotColor,
+              border: `2px solid ${dotColor}`,
               boxShadow: `0 0 0 2px rgba(5, 11, 10, 0.72), 0 0 6px ${dotColor}`,
             }}
           />

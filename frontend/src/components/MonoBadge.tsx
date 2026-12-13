@@ -8,7 +8,7 @@ interface MonoBadgeProps {
   display?: string;
   prefix?: string;
   copyable?: boolean;
-  tone?: 'neutral' | 'primary' | 'warning' | 'error';
+  tone?: 'neutral' | 'primary' | 'success' | 'warning' | 'error';
 }
 
 export function InlineCode({ value, padded = false }: { value: string; padded?: boolean }) {

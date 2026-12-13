@@ -22,6 +22,7 @@ import { useNotify } from '../../components/common/notificationContext';
 import { SectionCard } from '../../components/common/SectionCard';
 import { InlineCode, MonoBadge } from '../../components/MonoBadge';
 import { useI18n } from '../../i18n/context';
+import type { TranslationKey } from '../../i18n/en';
 import { clampPercent, errorMessage, formatBytes, usageSeverityColor } from '../../utils/format';
 import { usePollingQuery } from '../../utils/usePollingQuery';
 import { StoragePolicyCard } from './StoragePolicyCard';
@@ -152,32 +153,44 @@ function MonitoredDisksCard({ disks }: { disks: SystemDiskMetrics[] }) {
   );
 }
 
+interface ServiceStatus {
+  color: 'default' | 'success' | 'warning' | 'error';
+  label: TranslationKey;
+}
+
+function encoderStatus(
+  ffmpegAvailable: boolean,
+  selected: string,
+  configured: string,
+): ServiceStatus {
+  // Finding the FFmpeg executable does not guarantee a working H.264 encoder.
+  if (!ffmpegAvailable) return { color: 'error', label: 'storage.hwaccelUnavailable' };
+  if (selected === 'unavailable') return { color: 'error', label: 'storage.hwaccelNoEncoder' };
+  if (configured === 'none' || selected === 'none') {
+    return { color: 'default', label: 'storage.hwaccelDisabled' };
+  }
+  if (
+    selected === 'software' ||
+    selected === 'cpu' ||
+    (configured === 'vaapi' && selected === 'vaapi_qp')
+  ) {
+    return { color: 'warning', label: 'storage.hwaccelFallback' };
+  }
+  return { color: 'success', label: 'storage.hwaccelAvailable' };
+}
+
 function HwaccelStatusCard({ hwaccel }: { hwaccel: NonNullable<OverviewResponse['hwaccel']> }) {
   const { t } = useI18n();
-  const selected = hwaccel.selected_backend.trim().toLowerCase();
-  const isFallback =
-    !hwaccel.ffmpeg_available ||
-    !selected ||
-    selected === 'software' ||
-    selected === 'unavailable' ||
-    selected === 'none';
+  const selected = hwaccel.selected_backend?.trim().toLowerCase() || 'unavailable';
+  const configured = hwaccel.configured?.trim().toLowerCase() || 'auto';
+  const { color, label } = encoderStatus(hwaccel.ffmpeg_available, selected, configured);
 
   return (
     <SectionCard
       sx={{ height: '100%' }}
       icon={<MemoryOutlinedIcon fontSize="small" color="primary" />}
       title={t('storage.hwaccelTitle')}
-      actions={
-        <Chip
-          size="small"
-          color={hwaccel.ffmpeg_available ? 'success' : 'default'}
-          label={
-            hwaccel.ffmpeg_available
-              ? t('storage.hwaccelAvailable')
-              : t('storage.hwaccelUnavailable')
-          }
-        />
-      }
+      actions={<Chip size="small" color={color} label={t(label)} />}
     >
       <Box
         sx={{
@@ -190,14 +203,14 @@ function HwaccelStatusCard({ hwaccel }: { hwaccel: NonNullable<OverviewResponse[
           label={t('storage.hwaccelBackend')}
           value={
             <MonoBadge
-              value={(hwaccel.selected_backend || 'none').toUpperCase()}
-              tone={hwaccel.ffmpeg_available ? 'primary' : 'neutral'}
+              value={selected.toUpperCase()}
+              tone={color === 'default' ? 'neutral' : color}
             />
           }
         />
         <InfoCell
           label={t('storage.hwaccelConfigured')}
-          value={<MonoBadge value={(hwaccel.configured || 'auto').toUpperCase()} />}
+          value={<MonoBadge value={configured.toUpperCase()} />}
         />
         {hwaccel.device && (
           <InfoCell
@@ -220,7 +233,10 @@ function HwaccelStatusCard({ hwaccel }: { hwaccel: NonNullable<OverviewResponse[
                     sx={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      color: isFallback ? 'warning.main' : 'text.secondary',
+                      color:
+                        color === 'warning' || color === 'error'
+                          ? `${color}.main`
+                          : 'text.secondary',
                       cursor: 'help',
                     }}
                   >
@@ -249,14 +265,18 @@ function HwaccelStatusCard({ hwaccel }: { hwaccel: NonNullable<OverviewResponse[
   );
 }
 
-function DetectorStatusCard({ detector }: { detector: NonNullable<OverviewResponse['detector']> }) {
+type Detector = NonNullable<OverviewResponse['detector']>;
+
+function detectorStatus(detector: Detector): ServiceStatus {
+  if (!detector.enabled) return { color: 'default', label: 'storage.detectorDisabled' };
+  if (detector.ready) return { color: 'success', label: 'storage.detectorReady' };
+  if (detector.last_error) return { color: 'error', label: 'storage.detectorUnavailable' };
+  return { color: 'warning', label: 'storage.detectorNotReady' };
+}
+
+function DetectorStatusCard({ detector }: { detector: Detector }) {
   const { t } = useI18n();
-  let statusColor: 'success' | 'warning' | 'default' = 'default';
-  let statusLabel = t('storage.detectorDisabled');
-  if (detector.enabled) {
-    statusColor = detector.ready ? 'success' : 'warning';
-    statusLabel = detector.ready ? t('storage.detectorReady') : t('storage.detectorNotReady');
-  }
+  const { color, label } = detectorStatus(detector);
 
   const deviceLabel = [detector.active_device?.toUpperCase(), detector.device_name]
     .filter(Boolean)
@@ -268,7 +288,7 @@ function DetectorStatusCard({ detector }: { detector: NonNullable<OverviewRespon
       sx={{ height: '100%' }}
       icon={<AutoAwesomeOutlinedIcon fontSize="small" color="primary" />}
       title={t('storage.detectorTitle')}
-      actions={<Chip size="small" color={statusColor} label={statusLabel} />}
+      actions={<Chip size="small" color={color} label={t(label)} />}
     >
       <Box
         sx={{
@@ -297,7 +317,7 @@ function DetectorStatusCard({ detector }: { detector: NonNullable<OverviewRespon
       </Box>
 
       {detector.last_error && (
-        <Alert severity="warning" sx={{ mt: 1.5 }}>
+        <Alert severity={color === 'error' ? 'error' : 'warning'} sx={{ mt: 1.5 }}>
           {detector.last_error}
         </Alert>
       )}

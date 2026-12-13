@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { api } from '../api/client';
 import type {
   BackupTarget,
   Camera,
@@ -18,6 +19,7 @@ import { LiveWallPage } from '../pages/LiveWallPage';
 import { OverviewPage } from '../pages/OverviewPage';
 import { RecordingsPage } from '../pages/RecordingsPage';
 import { StorageTab } from '../pages/system/StorageTab';
+import { createOwlTheme } from '../theme/palette';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 function makeCamera(idx: number, overrides: Partial<Camera> = {}): Camera {
@@ -132,6 +134,109 @@ const SAMPLE_OVERVIEW: OverviewResponse = {
     sampled_at: '2026-12-09T12:00:00Z',
   },
 };
+
+describe('status badge colors', () => {
+  const theme = createOwlTheme();
+
+  it.each([
+    ['light', true, ' unavailable ', 'auto', 'No H.264 Encoder Available', 'error'],
+    ['dark', true, 'UNAVAILABLE', 'auto', 'No H.264 Encoder Available', 'error'],
+    ['light', false, 'unavailable', 'auto', 'FFmpeg Unavailable', 'error'],
+    ['light', true, 'software', 'auto', 'Using Fallback Encoder', 'warning'],
+    ['dark', true, 'vaapi_qp', 'vaapi', 'Using Fallback Encoder', 'warning'],
+    ['light', true, 'software', 'none', 'Hardware Acceleration Off', 'default'],
+    ['dark', true, 'nvenc', 'auto', 'FFmpeg Ready', 'success'],
+  ] as const)(
+    'shows the %s encoder status for ffmpeg=%s backend=%s mode=%s',
+    async (mode, available, backend, configured, label, color) => {
+      window.localStorage.setItem('owl.theme', mode);
+      vi.spyOn(api, 'getOverview').mockResolvedValue({
+        ...SAMPLE_OVERVIEW,
+        hwaccel: {
+          ffmpeg_available: available,
+          selected_backend: backend,
+          configured,
+          available_backends: [],
+          detail: 'Probe details',
+        },
+      });
+      vi.spyOn(api, 'getSystemSettings').mockRejectedValue(new Error('No settings'));
+      renderWithProviders(<StorageTab />);
+
+      const header = (await screen.findByText(label)).closest('.MuiChip-root');
+      const palette = theme.colorSchemes[mode]!.palette;
+      const backendBadge = screen.getByText(backend.trim().toUpperCase()).parentElement;
+      const configuredBadge = screen.getByText(configured.toUpperCase()).parentElement;
+      expect(configuredBadge).toHaveStyle({ color: palette.text.primary });
+      if (color === 'default') {
+        expect(header).toHaveClass('MuiChip-colorDefault');
+        expect(backendBadge).toHaveStyle({ color: palette.text.primary });
+      } else {
+        const tone = palette[color];
+        expect(header).toHaveStyle({ backgroundColor: tone.main });
+        expect(backendBadge).toHaveStyle({ color: mode === 'dark' ? tone.main : tone.dark });
+        if (color !== 'success') {
+          expect(screen.getByTestId('hwaccel-detail-hint')).toHaveStyle({ color: tone.main });
+        }
+      }
+    },
+  );
+
+  it.each([
+    [false, false, '', 'Disabled', 'Default'],
+    [true, false, '', 'Not Ready', 'Warning'],
+    [true, false, 'Failed to load model', 'Unavailable', 'Error'],
+    [true, true, '', 'Ready', 'Success'],
+  ] as const)(
+    'shows detector enabled=%s ready=%s error="%s" as %s',
+    async (enabled, ready, last_error, label, color) => {
+      vi.spyOn(api, 'getOverview').mockResolvedValue({
+        ...SAMPLE_OVERVIEW,
+        detector: { enabled, ready, last_error, backend: 'managed' },
+      });
+      vi.spyOn(api, 'getSystemSettings').mockRejectedValue(new Error('No settings'));
+      renderWithProviders(<StorageTab />);
+      expect((await screen.findByText(label)).closest('.MuiChip-root')).toHaveClass(
+        `MuiChip-color${color}`,
+      );
+    },
+  );
+
+  it('distinguishes camera faults, intentional stops and event severity on the overview', async () => {
+    const cameras = Array.from({ length: 4 }, (_, i) => makeCamera(i + 1));
+    cameras[0]!.runtime!.state = 'offline';
+    cameras[1]!.mode = 'disabled';
+    cameras[2]!.runtime!.privacy_active = true;
+    cameras[3]!.runtime!.state = 'reconnecting';
+    const events = ['OFFLINE', 'online', 'intrusion', 'motion'].map((type) => ({
+      id: type,
+      camera_id: 'cam-1',
+      type,
+      source: 'system',
+      summary: '',
+      occurred_at: '2026-12-09T12:00:00Z',
+    }));
+    vi.spyOn(api, 'getOverview').mockResolvedValue(SAMPLE_OVERVIEW);
+    vi.spyOn(api, 'listCameras').mockResolvedValue(cameras);
+    vi.spyOn(api, 'listEvents').mockResolvedValue({ events, total: events.length });
+    renderWithProviders(<OverviewPage />);
+
+    const cameraCard = within(await screen.findByTestId('overview-cameras-card'));
+    const eventCard = within(screen.getByTestId('overview-events-card'));
+    function expectChip(card: typeof cameraCard, label: string, color: string) {
+      const chip = card.getByText(label, { selector: '.MuiChip-label' });
+      expect(chip.parentElement).toHaveClass(`MuiChip-color${color}`);
+    }
+    expectChip(cameraCard, 'Offline', 'Error');
+    expectChip(cameraCard, 'Disabled', 'Default');
+    expectChip(cameraCard, 'Privacy', 'Warning');
+    expectChip(cameraCard, 'Reconnecting', 'Warning');
+    expectChip(eventCard, 'Offline', 'Error');
+    expectChip(eventCard, 'Online', 'Success');
+    expectChip(eventCard, 'Intrusion', 'Warning');
+    expectChip(eventCard, 'Motion', 'Default');
+  });
+});
 
 describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event filtering', () => {
   it('renders CPU/iGPU/RAM/Disk gauges, switches 1/4/8(1+7)/9/16 layouts with spotlight swap, and sends in-tile PTZ hold/release commands', async () => {

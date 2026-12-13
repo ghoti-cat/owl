@@ -414,7 +414,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         bgcolor: 'background.default',
       }}
     >
-      <TopBar hideControls={isMobile} trailing={isMobile ? mobileTrailing : desktopTrailing} />
+      <TopBar
+        hasSidebar={!isMobile}
+        hideControls={isMobile}
+        trailing={isMobile ? mobileTrailing : desktopTrailing}
+      />
 
       <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
         {!isMobile && (

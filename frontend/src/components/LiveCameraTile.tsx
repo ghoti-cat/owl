@@ -26,7 +26,7 @@ import type { Camera, StreamVariant } from '../api/types';
 import { useI18n } from '../i18n/context';
 import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatMediaSummary } from '../utils/format';
-import { formatCameraState, formatTranscodeBadge } from '../utils/labels';
+import { cameraStatus, formatCameraState, formatTranscodeBadge } from '../utils/labels';
 import { PinchZoomSurface } from './common/PinchZoomSurface';
 import { InTilePtzOverlay } from './InTilePtzOverlay';
 import { LiveStreamPlayer } from './LiveStreamPlayer';
@@ -45,32 +45,6 @@ const STAGE_ICON_BTN_SX = {
   '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 },
   '&:hover': { bgcolor: 'rgba(0, 184, 148, 0.28)' },
 } as const;
-
-function resolveStatusTone(camera: Camera): {
-  key: string;
-  color: 'error' | 'success' | 'warning' | 'default';
-  recording: boolean;
-  privacy: boolean;
-} {
-  if (camera.mode === 'disabled') {
-    return { key: 'disabled', color: 'default', recording: false, privacy: false };
-  }
-  const rt = camera.runtime;
-  if (rt?.privacy_active || rt?.state === 'privacy') {
-    return { key: 'privacy', color: 'warning', recording: false, privacy: true };
-  }
-  const state = (rt?.state || 'offline').toLowerCase();
-  if (state === 'recording') {
-    return { key: 'recording', color: 'error', recording: true, privacy: false };
-  }
-  if (state === 'online' || state === 'streaming') {
-    return { key: 'online', color: 'success', recording: false, privacy: false };
-  }
-  if (state === 'connecting' || state === 'reconnecting' || state === 'idle') {
-    return { key: state, color: 'default', recording: false, privacy: false };
-  }
-  return { key: 'offline', color: 'default', recording: false, privacy: false };
-}
 
 function buildTelemetryText(camera: Camera): string {
   const rt = camera.runtime;
@@ -248,7 +222,7 @@ function TileQuickBar({
 }
 
 interface TileStatusBadgesProps {
-  status: ReturnType<typeof resolveStatusTone>;
+  status: ReturnType<typeof cameraStatus>;
   playerMode: 'mse' | 'snapshot' | 'idle';
   transcodeBadge: string | null;
   telemetry: string;
@@ -263,7 +237,7 @@ function TileStatusBadges({
   const { t } = useI18n();
 
   let statusIcon: ReactElement | undefined;
-  if (status.recording) {
+  if (status.key === 'recording') {
     statusIcon = (
       <Box
         component="span"
@@ -276,7 +250,7 @@ function TileStatusBadges({
         }}
       />
     );
-  } else if (status.privacy) {
+  } else if (status.key === 'privacy') {
     statusIcon = <ShieldOutlinedIcon sx={{ fontSize: 14 }} />;
   }
 
@@ -290,7 +264,7 @@ function TileStatusBadges({
       >
         <Chip
           size="small"
-          color={status.color}
+          color={status.key === 'recording' ? 'error' : status.color}
           icon={statusIcon}
           label={formatCameraState(t, status.key).toUpperCase()}
           sx={{
@@ -323,7 +297,7 @@ function TileStatusBadges({
               fontSize: '0.66rem',
               fontWeight: 700,
               bgcolor: 'rgba(10, 18, 17, 0.72)',
-              color: '#fcd34d',
+              color: '#cbd5e1',
             }}
           />
         )}
@@ -509,7 +483,7 @@ export function LiveCameraTile({
   const [stageHovered, setStageHovered] = useState(false);
 
   const isTileFullscreen = theaterMode || nativeFullscreen;
-  const status = resolveStatusTone(camera);
+  const status = cameraStatus(camera);
   const telemetry = buildTelemetryText(camera);
   const transcodeBadge = formatTranscodeBadge(t, camera.runtime);
   const hasAudio = Boolean(camera.runtime?.audio_codec);
@@ -650,7 +624,7 @@ export function LiveCameraTile({
         }}
       >
         <PinchZoomSurface
-          disabled={camera.mode === 'disabled' || status.privacy}
+          disabled={camera.mode === 'disabled' || status.key === 'privacy'}
           onUnzoomedDoubleClick={handleStageDoubleClick}
         >
           <LiveStreamPlayer
@@ -658,7 +632,7 @@ export function LiveCameraTile({
             cameraName={camera.name}
             variant={effectiveVariant}
             streamToken={streamToken}
-            privacyActive={status.privacy}
+            privacyActive={status.key === 'privacy'}
             disabled={camera.mode === 'disabled'}
             isOnline={isOnline}
             muted={muted}
@@ -669,7 +643,7 @@ export function LiveCameraTile({
 
         <TileStatusBadges
           status={status}
-          playerMode={playerMode}
+          playerMode={playerMode === 'mse' && !isOnline ? 'idle' : playerMode}
           transcodeBadge={transcodeBadge}
           telemetry={telemetry}
         />

@@ -323,7 +323,7 @@ function UsersMobileList({
                 />
                 <Chip
                   size="small"
-                  color={u.disabled ? 'error' : 'success'}
+                  color={u.disabled ? 'default' : 'success'}
                   variant="outlined"
                   label={u.disabled ? t('users.statusDisabled') : t('users.statusActive')}
                 />
@@ -495,7 +495,7 @@ export function UsersTab() {
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>
                     <Chip
                       size="small"
-                      color={u.disabled ? 'error' : 'success'}
+                      color={u.disabled ? 'default' : 'success'}
                       variant="outlined"
                       label={u.disabled ? t('users.statusDisabled') : t('users.statusActive')}
                     />

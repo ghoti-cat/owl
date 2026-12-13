@@ -6,7 +6,7 @@ import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardActionArea from '@mui/material/CardActionArea';
 import CardContent from '@mui/material/CardContent';
-import Chip, { type ChipProps } from '@mui/material/Chip';
+import Chip from '@mui/material/Chip';
 import Divider from '@mui/material/Divider';
 import LinearProgress from '@mui/material/LinearProgress';
 import Stack from '@mui/material/Stack';
@@ -18,6 +18,7 @@ import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import { api } from '../api/client';
 import type { Camera, CameraEvent, OverviewResponse } from '../api/types';
 import { EmptyState, LoadingSpinner } from '../components/common/AsyncTableContainer';
+import { EventBadges } from '../components/common/EventBadges';
 import { KpiCard } from '../components/common/KpiCard';
 import { KpiGrid } from '../components/common/KpiGrid';
 import { SectionCard } from '../components/common/SectionCard';
@@ -25,37 +26,13 @@ import { PageHeader } from '../components/PageHeader';
 import { SystemTelemetryBar } from '../components/SystemTelemetryBar';
 import { useI18n } from '../i18n/context';
 import { formatBytes, formatDateTime, formatMediaSummary, formatPercent } from '../utils/format';
-import {
-  findCameraName,
-  formatCameraMode,
-  formatCameraState,
-  formatEventSource,
-  formatEventType,
-} from '../utils/labels';
+import { cameraStatus, findCameraName, formatCameraMode, formatCameraState } from '../utils/labels';
 import { usePollingQuery } from '../utils/usePollingQuery';
 
 interface OverviewPageData {
   overview: OverviewResponse;
   cameras: Camera[];
   events: CameraEvent[];
-}
-
-function cameraStateColor(state: string): ChipProps['color'] {
-  switch (state.toLowerCase()) {
-    case 'recording':
-    case 'online':
-    case 'streaming':
-      return 'success';
-    case 'connecting':
-    case 'reconnecting':
-    case 'privacy':
-      return 'warning';
-    case 'offline':
-    case 'error':
-      return 'error';
-    default:
-      return 'default';
-  }
 }
 
 function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
@@ -101,7 +78,7 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
         >
           {cameras.map((cam) => {
             const rt = cam.runtime;
-            const rawState = rt?.privacy_active ? 'privacy' : rt?.state || 'offline';
+            const status = cameraStatus(cam);
             const summary = rt
               ? formatMediaSummary({
                   videoCodec: rt.video_codec,
@@ -127,8 +104,8 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
                       </Typography>
                       <Chip
                         size="small"
-                        color={cameraStateColor(rawState)}
-                        label={formatCameraState(t, rawState)}
+                        color={status.color}
+                        label={formatCameraState(t, status.key)}
                         sx={{ flexShrink: 0 }}
                       />
                     </Stack>
@@ -208,8 +185,7 @@ function RecentEventsSection({ cameras, events }: { cameras: Camera[]; events: C
                   <Typography variant="body2" fontWeight={600}>
                     {findCameraName(cameras, evt.camera_id, evt.camera_name)}
                   </Typography>
-                  <Chip size="small" color="primary" label={formatEventType(t, evt.type)} />
-                  <Chip size="small" variant="outlined" label={formatEventSource(t, evt.source)} />
+                  <EventBadges event={evt} />
                 </Stack>
                 {evt.summary && (
                   <Typography variant="caption" color="text.secondary" display="block" noWrap>
