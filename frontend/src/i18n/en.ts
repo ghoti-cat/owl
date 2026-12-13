@@ -214,7 +214,7 @@ export const enMessages = {
   'control.probeNoFeatures':
     'Probe completed, but this device did not report controllable features.',
   'control.rtspOnlyTip':
-    'Pure RTSP streams carry media only. Switch protocol to ONVIF or Tapo in Camera Settings to enable PTZ and device controls.',
+    'Pure RTSP streams carry media only. In Camera Settings, choose ONVIF or Tapo under Control Interface to enable PTZ and device controls.',
   'control.editCameraSettings': 'Open Camera Settings',
   'control.viewerOnly': 'Viewer role cannot send device control commands.',
 
@@ -299,6 +299,7 @@ export const enMessages = {
   'cameraForm.slugLabel': 'Stream Slug (optional)',
   'cameraForm.slugHelper':
     'URL-safe identifier used for RTSP relay paths (auto-generated if empty).',
+  'cameraForm.controlInterfaceLabel': 'Control Interface',
   'cameraForm.hostLabel': 'Camera Host / IP',
   'cameraForm.onvifPortLabel': 'ONVIF Port',
   'cameraForm.tapoPortLabel': 'Tapo HTTPS Port',
@@ -309,10 +310,11 @@ export const enMessages = {
   'cameraForm.tapoPasswordHelper':
     'TP-Link account password used for Tapo HTTPS control (privacy, LED, motor).',
   'cameraForm.probeButton': 'Probe & Auto-Fill',
-  'cameraForm.probeSuccess': 'Detected {{model}} and auto-filled stream URLs.',
-  'cameraForm.probeSuccessGeneric': 'Camera probed successfully and stream URLs auto-filled.',
+  'cameraForm.probeSuccess': 'Detected {{model}}.',
+  'cameraForm.probeSuccessGeneric': 'Camera probed successfully.',
   'cameraForm.mainStreamLabel': 'Main Stream URL (RTSP)',
   'cameraForm.subStreamLabel': 'Sub Stream URL (optional)',
+  'cameraForm.streamUrlKeepHelper': 'Leave either stream URL blank to keep its current address.',
   'cameraForm.snapshotUrlLabel': 'Snapshot JPEG URL (optional)',
   'cameraForm.transportLabel': 'RTSP Transport',
   'cameraForm.transport.tcp': 'TCP (Interleaved)',

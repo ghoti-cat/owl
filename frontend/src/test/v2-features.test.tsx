@@ -69,7 +69,8 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={onSaved} />,
     );
 
-    await user.click(screen.getByRole('tab', { name: 'Tapo' }));
+    await user.click(screen.getByRole('combobox', { name: /Control Interface/i }));
+    await user.click(screen.getByRole('option', { name: 'Tapo' }));
     await user.type(screen.getByLabelText(/Camera Name/i), 'Entryway');
     await user.type(screen.getByLabelText(/Camera Host/i), '192.0.2.20');
     await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
@@ -108,6 +109,7 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     });
     expect(submittedBodies[0]).toMatchObject({
       name: 'Entryway',
+      protocol: 'tapo',
       video_transcode: 'h264',
       audio_transcode: 'aac',
       target_width: 1280,
@@ -705,10 +707,15 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       />,
     );
 
+    const mainInput = screen.getByLabelText(/Main Stream URL/i);
+    expect(mainInput).toHaveValue('');
+    expect(mainInput).toHaveAttribute('placeholder', 'rtsp://192.0.2.88:554/stream1');
     await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
     await waitFor(() => {
-      expect(probeBodies).toHaveLength(1);
+      expect(screen.getByLabelText(/Sub Stream URL/i)).toHaveValue('rtsp://192.0.2.88:554/stream2');
     });
+    expect(mainInput).toHaveValue('');
+    expect(probeBodies).toHaveLength(1);
     expect(probeBodies[0]?.camera_id).toBe('cam-edit-88');
   });
 });

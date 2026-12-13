@@ -118,7 +118,18 @@ describe('cameras management, probe, and control UI', () => {
     expect(await screen.findByText('Living Room')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Add Camera' }));
-    await user.click(screen.getByRole('tab', { name: 'Tapo' }));
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    const control = screen.getByRole('combobox', { name: /Control Interface/i });
+    expect(control).toAppearAfter(screen.getByLabelText(/Main Stream URL/i));
+    expect(control).toHaveTextContent('None');
+    expect(screen.queryByLabelText(/Camera Host/i)).not.toBeInTheDocument();
+    await user.click(control);
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'None',
+      'ONVIF',
+      'Tapo',
+    ]);
+    await user.click(screen.getByRole('option', { name: 'Tapo' }));
 
     expect(screen.getByLabelText('ONVIF Port')).toHaveValue(2020);
     expect(screen.getByLabelText('Tapo HTTPS Port')).toHaveValue(443);
@@ -235,7 +246,7 @@ describe('cameras management, probe, and control UI', () => {
     expect(privacyToggle).not.toBeChecked();
   });
 
-  it('sends empty strings on camera edit to clear optional fields', async () => {
+  it('disables control without resubmitting either saved RTSP URL on edit', async () => {
     const patches: Record<string, unknown>[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -261,7 +272,7 @@ describe('cameras management, probe, and control UI', () => {
       }
       if (url === '/api/v1/cameras/cam-1' && method === 'PATCH') {
         patches.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-        return jsonResponse({ ...SAMPLE_CAMERA, sub_stream_url: '' });
+        return jsonResponse({ ...SAMPLE_CAMERA, protocol: 'rtsp' });
       }
       return jsonResponse({}, 404);
     });
@@ -271,14 +282,82 @@ describe('cameras management, probe, and control UI', () => {
     expect(await screen.findByText('Living Room')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const control = screen.getByRole('combobox', { name: /Control Interface/i });
+    expect(control).toHaveTextContent('Tapo');
+    await user.type(screen.getByLabelText('Tapo Account / Control Password'), 'test-only');
+    await user.click(control);
+    await user.click(screen.getByRole('option', { name: 'None' }));
+    expect(screen.queryByLabelText(/Camera Host/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Probe Stream Format' })).toBeEnabled();
+    const mainInput = screen.getByLabelText(/Main Stream URL/i);
     const subInput = screen.getByLabelText(/Sub Stream URL/i);
-    await user.clear(subInput);
+    expect(mainInput).toHaveValue('');
+    expect(mainInput).toHaveAttribute('placeholder', SAMPLE_CAMERA.main_stream_url);
+    expect(subInput).toHaveValue('');
+    expect(subInput).toHaveAttribute('placeholder', SAMPLE_CAMERA.sub_stream_url);
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(patches.length).toBeGreaterThan(0);
     });
-    expect(patches[0]?.sub_stream_url).toBe('');
+    expect(patches[0]).toMatchObject({
+      protocol: 'rtsp',
+      capabilities: { ptz: false, privacy_mode: false },
+    });
+    expect(patches[0]).not.toHaveProperty('main_stream_url');
+    expect(patches[0]).not.toHaveProperty('sub_stream_url');
+    expect(patches[0]).not.toHaveProperty('tapo_password');
+  });
+
+  it('probes saved masked RTSP URLs without filling edit fields, then replaces only the sub stream', async () => {
+    const camera: Camera = {
+      ...SAMPLE_CAMERA,
+      protocol: 'rtsp',
+      main_stream_url: 'rtsp://camuser:xxxxx@192.0.2.50:554/main?profile=day@1',
+      sub_stream_url: 'rtsp://camuser:xxxxx@192.0.2.50:554/sub',
+    };
+    const replacement = 'rtsp://192.0.2.50:554/low';
+    let probe: unknown;
+    let patch: unknown;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/api/v1/cameras/probe' && init?.method === 'POST') {
+        probe = JSON.parse(String(init.body));
+        return jsonResponse({ ...camera, main_stream_info: { video_codec: 'h264' } });
+      }
+      if (String(input) === '/api/v1/cameras/cam-1' && init?.method === 'PATCH') {
+        patch = JSON.parse(String(init.body));
+        return jsonResponse({ ...camera, sub_stream_url: replacement });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup({ delay: null });
+    renderWithProviders(
+      <CameraFormDialog open camera={camera} onClose={() => undefined} onSaved={() => undefined} />,
+    );
+
+    const mainInput = screen.getByLabelText(/Main Stream URL/i);
+    const subInput = screen.getByLabelText(/Sub Stream URL/i);
+    expect(mainInput).toHaveAttribute('placeholder', 'rtsp://192.0.2.50:554/main?profile=day@1');
+    expect(subInput).toHaveAttribute('placeholder', 'rtsp://192.0.2.50:554/sub');
+    expect(mainInput).toHaveValue('');
+    expect(subInput).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: 'Probe Stream Format' }));
+    expect(await screen.findByTestId('detected-stream-info')).toBeInTheDocument();
+    expect(probe).toMatchObject({
+      camera_id: camera.id,
+      protocol: 'rtsp',
+      main_stream_url: camera.main_stream_url,
+      sub_stream_url: camera.sub_stream_url,
+    });
+    expect(mainInput).toHaveValue('');
+    expect(subInput).toHaveValue('');
+
+    await user.type(mainInput, '  ');
+    await user.type(subInput, ` ${replacement} `);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(patch).toMatchObject({ sub_stream_url: replacement }));
+    expect(patch).not.toHaveProperty('main_stream_url');
   });
 
   it('preserves real RTSP URL credentials across repeated probes and save', async () => {
@@ -361,6 +440,7 @@ describe('cameras management, probe, and control UI', () => {
     await waitFor(() => {
       expect(createBodies).toHaveLength(1);
     });
+    expect(createBodies[0]?.protocol).toBe('rtsp');
     expect(createBodies[0]?.main_stream_url).toBe(rawMainUrl);
     expect(createBodies[0]?.sub_stream_url).toBe(rawSubUrl);
   });
@@ -392,7 +472,10 @@ describe('cameras management, probe, and control UI', () => {
       <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={() => undefined} />,
     );
 
-    await user.click(screen.getByRole('tab', { name: 'ONVIF' }));
+    await user.click(screen.getByRole('combobox', { name: /Control Interface/i }));
+    await user.click(screen.getByRole('option', { name: 'ONVIF' }));
+    expect(screen.getByLabelText('ONVIF Port')).toHaveValue(80);
+    expect(screen.queryByLabelText('Tapo HTTPS Port')).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/Camera Host/i), '192.0.2.51');
     await user.type(screen.getByLabelText(/Camera Account Username/i), 'onvifuser');
     await user.type(

@@ -7,8 +7,6 @@ import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
-import Tab from '@mui/material/Tab';
-import Tabs from '@mui/material/Tabs';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import TravelExploreIcon from '@mui/icons-material/TravelExplore';
@@ -39,6 +37,17 @@ import { CameraOverridesFields } from './CameraOverridesFields';
 import { DetectedStreamInfoBanner, StreamProcessingSection } from './StreamProcessingFields';
 
 const CAMERA_MODES: CameraMode[] = ['continuous', 'event', 'watch_only', 'disabled'];
+
+// Camera updates merge capability flags, so an empty object would keep the previous controls.
+const NO_CAPABILITIES: CameraCapabilities = {
+  ptz: false,
+  presets: false,
+  privacy_mode: false,
+  led_control: false,
+  night_vision: false,
+  reboot: false,
+  motion_events: false,
+};
 
 interface CameraFormDialogProps {
   open: boolean;
@@ -105,8 +114,8 @@ function initialFormState(
       username: camera.username,
       password: '',
       tapoPassword: '',
-      mainStreamUrl: camera.main_stream_url,
-      subStreamUrl: camera.sub_stream_url,
+      mainStreamUrl: '',
+      subStreamUrl: '',
       snapshotUrl: camera.snapshot_url,
       rtspTransport: camera.rtsp_transport || 'tcp',
       mode: camera.mode,
@@ -188,115 +197,68 @@ function optionalString(raw: string, isEdit: boolean): string | undefined {
   return isEdit ? '' : undefined;
 }
 
-function parseUrlSafe(raw: string): URL | null {
-  try {
-    return new URL(raw);
-  } catch {
-    return null;
-  }
+function stripUrlUserinfo(raw: string): string {
+  // Keep the original path and query intact, even for nonstandard camera URLs.
+  const schemeEnd = raw.indexOf('://');
+  if (schemeEnd < 0) return raw;
+  const rest = raw.slice(schemeEnd + 3);
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
+  const at = authority.lastIndexOf('@');
+  return at < 0 ? raw : raw.slice(0, schemeEnd + 3) + rest.slice(at + 1);
 }
 
-function splitMalformedAuthority(raw: string): {
-  prefix: string;
-  userInfo: string;
-  hostPort: string;
-  suffix: string;
-} | null {
-  const schemeIdx = raw.indexOf('://');
-  if (schemeIdx < 0) return null;
-  const rest = raw.slice(schemeIdx + 3);
-  const endIdx = rest.search(/[/?#]/);
-  const authority = endIdx >= 0 ? rest.slice(0, endIdx) : rest;
-  const suffix = endIdx >= 0 ? rest.slice(endIdx) : '';
-  const atIdx = authority.lastIndexOf('@');
-  if (atIdx < 0) return null;
+function streamPlaceholder(savedUrl?: string) {
+  if (!savedUrl) return {};
   return {
-    prefix: raw.slice(0, schemeIdx + 3),
-    userInfo: authority.slice(0, atIdx),
-    hostPort: authority.slice(atIdx + 1),
-    suffix,
+    placeholder: stripUrlUserinfo(savedUrl),
+    slotProps: { inputLabel: { shrink: true } },
   };
 }
 
-function stripUrlUserinfo(raw: string): string {
-  const parsed = parseUrlSafe(raw);
-  if (parsed) {
-    parsed.username = '';
-    parsed.password = '';
-    return parsed.toString();
-  }
-  const parts = splitMalformedAuthority(raw);
-  if (!parts) return raw;
-  return `${parts.prefix}${parts.hostPort}${parts.suffix}`;
+function mergeProbedUrl(currentUrl: string, probedUrl: string, savedUrl?: string): string {
+  const discovered = probedUrl?.trim();
+  if (!discovered) return currentUrl;
+
+  // Rediscovering the same stream must not replace saved or manually entered credentials.
+  const address = stripUrlUserinfo(discovered);
+  const existing = currentUrl.trim() || savedUrl;
+  return existing && stripUrlUserinfo(existing) === address ? currentUrl : address;
 }
 
-function isMaskedCounterpart(currentUrl: string, probedUrl: string): boolean {
-  const cur = parseUrlSafe(currentUrl);
-  const probed = parseUrlSafe(probedUrl);
-  if (!cur || !probed) return false;
-  if (!cur.password || cur.password === 'xxxxx') return false;
-  if (probed.password !== 'xxxxx') return false;
-  return (
-    cur.protocol === probed.protocol &&
-    cur.username === probed.username &&
-    cur.host === probed.host &&
-    cur.pathname === probed.pathname &&
-    cur.search === probed.search &&
-    cur.hash === probed.hash
-  );
+function controlConnection(form: FormState) {
+  if (form.protocol === 'rtsp') return {};
+  const onvif_port = Number.parseInt(form.onvifPort, 10) || undefined;
+  if (form.protocol === 'onvif') return { onvif_port };
+  return {
+    onvif_port,
+    tapo_port: Number.parseInt(form.tapoPort, 10) || undefined,
+    tapo_password: form.tapoPassword || undefined,
+  };
 }
 
-function hasMaskedPassword(raw: string): boolean {
-  const parsed = parseUrlSafe(raw);
-  if (parsed) return parsed.password === 'xxxxx';
-  const parts = splitMalformedAuthority(raw);
-  return Boolean(parts?.userInfo.endsWith(':xxxxx'));
-}
-
-function mergeProbedUrl(
-  currentUrl: string,
-  probedUrl?: string,
-  options?: { protocol?: CameraProtocol; stripMaskedCredentials?: boolean },
-): string {
-  const trimmedProbed = probedUrl?.trim() ?? '';
-  if (!trimmedProbed) return currentUrl;
-
-  const trimmedCurrent = currentUrl.trim();
-  if (options?.protocol === 'rtsp') {
-    return trimmedCurrent ? currentUrl : trimmedProbed;
-  }
-
-  if (trimmedCurrent && isMaskedCounterpart(trimmedCurrent, trimmedProbed)) {
-    return currentUrl;
-  }
-
-  if (hasMaskedPassword(trimmedProbed) && options?.stripMaskedCredentials) {
-    return stripUrlUserinfo(trimmedProbed);
-  }
-
-  return trimmedProbed;
-}
-
-function buildPayload(form: FormState, isEdit: boolean): CameraUpsertRequest {
+function buildPayload(
+  form: FormState,
+  isEdit: boolean,
+): Omit<CameraUpsertRequest, 'main_stream_url'> {
   const isVideoTranscode = form.videoTranscode === 'h264';
   const parsedConfidence = Number.parseFloat(form.aiMinConfidence);
   const aiMinConfidence =
     Number.isFinite(parsedConfidence) && parsedConfidence > 0
       ? Math.min(0.99, Math.max(0.05, parsedConfidence))
       : 0;
-  const payload: CameraUpsertRequest = {
+  return {
     name: form.name.trim(),
     slug: form.slug.trim() || undefined,
     protocol: form.protocol,
     mode: form.mode,
-    host: optionalString(form.host, isEdit),
-    onvif_port: Number.parseInt(form.onvifPort, 10) || undefined,
-    tapo_port: Number.parseInt(form.tapoPort, 10) || undefined,
-    main_stream_url: form.mainStreamUrl.trim(),
-    sub_stream_url: optionalString(form.subStreamUrl, isEdit),
+    host: form.protocol === 'rtsp' ? undefined : optionalString(form.host, isEdit),
+    ...controlConnection(form),
+    sub_stream_url: form.subStreamUrl.trim() || undefined,
     snapshot_url: optionalString(form.snapshotUrl, isEdit),
     rtsp_transport: form.rtspTransport,
     username: optionalString(form.username, isEdit),
+    password: form.password || undefined,
     onvif_profile_main: optionalString(form.onvifProfileMain, isEdit),
     onvif_profile_sub: optionalString(form.onvifProfileSub, isEdit),
     retention_days: Math.max(0, Number.parseInt(form.retentionDays, 10) || 0),
@@ -325,13 +287,6 @@ function buildPayload(form: FormState, isEdit: boolean): CameraUpsertRequest {
     capabilities: form.capabilities,
     device_info: form.deviceInfo,
   };
-  if (form.password || !isEdit) {
-    payload.password = form.password || undefined;
-  }
-  if (form.tapoPassword || !isEdit) {
-    payload.tapo_password = form.tapoPassword || undefined;
-  }
-  return payload;
 }
 
 export function CameraFormDialog({
@@ -378,6 +333,9 @@ export function CameraFormDialog({
   };
 
   const handleProtocolChange = (next: CameraProtocol) => {
+    setError(null);
+    setProbeInfo(null);
+    setProbeWarnings([]);
     setForm((prev) => {
       let nextOnvifPort = prev.onvifPort;
       if (next === 'tapo') {
@@ -385,14 +343,26 @@ export function CameraFormDialog({
       } else if (prev.onvifPort === '2020') {
         nextOnvifPort = '80';
       }
-      return { ...prev, protocol: next, onvifPort: nextOnvifPort };
+      const saved = camera?.protocol === next ? camera : null;
+      return {
+        ...prev,
+        protocol: next,
+        onvifPort: saved?.onvif_port ? String(saved.onvif_port) : nextOnvifPort,
+        onvifProfileMain: saved?.onvif_profile_main ?? '',
+        onvifProfileSub: saved?.onvif_profile_sub ?? '',
+        capabilities: saved?.capabilities ?? NO_CAPABILITIES,
+      };
     });
   };
 
+  const showDeviceFields = form.protocol !== 'rtsp';
+  const mainStreamUrl = form.mainStreamUrl.trim();
+  const effectiveMainUrl = mainStreamUrl || camera?.main_stream_url;
+  const canSubmit = Boolean(form.name.trim() && effectiveMainUrl);
+  const canProbe = Boolean(showDeviceFields ? form.host.trim() : effectiveMainUrl);
+
   const handleProbe = async () => {
-    const canProbeDevice = form.protocol !== 'rtsp' && Boolean(form.host.trim());
-    const canProbeRtsp = form.protocol === 'rtsp' && Boolean(form.mainStreamUrl.trim());
-    if (!canProbeDevice && !canProbeRtsp) return;
+    if (!canProbe) return;
     setProbing(true);
     setError(null);
     setProbeInfo(null);
@@ -401,27 +371,34 @@ export function CameraFormDialog({
       const result = await api.probeCamera({
         camera_id: camera?.id,
         protocol: form.protocol,
-        host: form.host.trim(),
-        onvif_port: Number.parseInt(form.onvifPort, 10) || undefined,
-        tapo_port: Number.parseInt(form.tapoPort, 10) || undefined,
+        host: showDeviceFields ? form.host.trim() : '',
+        ...controlConnection(form),
         username: form.username.trim() || undefined,
         password: form.password || undefined,
-        tapo_password: form.tapoPassword || undefined,
-        main_stream_url: form.mainStreamUrl.trim() || undefined,
-        sub_stream_url: form.subStreamUrl.trim() || undefined,
+        main_stream_url: effectiveMainUrl,
+        sub_stream_url: form.subStreamUrl.trim() || camera?.sub_stream_url || undefined,
       });
       setForm((prev) => {
-        const mergeOpts = {
-          protocol: prev.protocol,
-          stripMaskedCredentials:
-            prev.protocol !== 'rtsp' &&
-            Boolean(prev.username.trim() || prev.password || (isEdit && camera?.has_password)),
-        };
+        // RTSP probes echo masked addresses. Only device discovery can supply new URLs.
+        const urls =
+          prev.protocol === 'rtsp'
+            ? {}
+            : {
+                mainStreamUrl: mergeProbedUrl(
+                  prev.mainStreamUrl,
+                  result.main_stream_url,
+                  camera?.main_stream_url,
+                ),
+                subStreamUrl: mergeProbedUrl(
+                  prev.subStreamUrl,
+                  result.sub_stream_url,
+                  camera?.sub_stream_url,
+                ),
+                snapshotUrl: mergeProbedUrl(prev.snapshotUrl, result.snapshot_url),
+              };
         return {
           ...prev,
-          mainStreamUrl: mergeProbedUrl(prev.mainStreamUrl, result.main_stream_url, mergeOpts),
-          subStreamUrl: mergeProbedUrl(prev.subStreamUrl, result.sub_stream_url, mergeOpts),
-          snapshotUrl: mergeProbedUrl(prev.snapshotUrl, result.snapshot_url, mergeOpts),
+          ...urls,
           onvifProfileMain: result.onvif_profile_main || prev.onvifProfileMain,
           onvifProfileSub: result.onvif_profile_sub || prev.onvifProfileSub,
           capabilities: result.capabilities,
@@ -449,14 +426,17 @@ export function CameraFormDialog({
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!form.name.trim() || !form.mainStreamUrl.trim()) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
       const payload = buildPayload(form, isEdit);
       const saved = camera
-        ? await api.updateCamera(camera.id, payload)
-        : await api.createCamera(payload);
+        ? await api.updateCamera(camera.id, {
+            ...payload,
+            main_stream_url: mainStreamUrl || undefined,
+          })
+        : await api.createCamera({ ...payload, main_stream_url: mainStreamUrl });
       onSaved(saved);
       onClose();
     } catch (err: unknown) {
@@ -466,7 +446,6 @@ export function CameraFormDialog({
     }
   };
 
-  const showDeviceFields = form.protocol === 'onvif' || form.protocol === 'tapo';
   const detectedLabel = [form.deviceInfo?.manufacturer, form.deviceInfo?.model]
     .filter(Boolean)
     .join(' ');
@@ -478,21 +457,11 @@ export function CameraFormDialog({
       maxWidth="md"
       submitting={submitting}
       submitLabel={t('common.save')}
-      submitDisabled={!form.name.trim() || !form.mainStreamUrl.trim()}
+      submitDisabled={!canSubmit}
       error={error}
       onClose={onClose}
       onSubmit={(e) => void handleSubmit(e)}
     >
-      <Tabs
-        value={form.protocol}
-        onChange={(_, next: CameraProtocol) => handleProtocolChange(next)}
-        sx={{ borderBottom: 1, borderColor: 'divider' }}
-      >
-        <Tab value="rtsp" label={t('protocol.rtsp')} />
-        <Tab value="onvif" label={t('protocol.onvif')} />
-        <Tab value="tapo" label={t('protocol.tapo')} />
-      </Tabs>
-
       {probeInfo && <Alert severity="success">{probeInfo}</Alert>}
       {probeWarnings.length > 0 && (
         <Alert severity="warning">
@@ -532,13 +501,81 @@ export function CameraFormDialog({
         />
       </Box>
 
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
+        <TextField
+          size="small"
+          label={t('cameraForm.mainStreamLabel')}
+          {...streamPlaceholder(camera?.main_stream_url)}
+          value={form.mainStreamUrl}
+          onChange={(e) => updateField('mainStreamUrl', e.target.value)}
+          required={!camera?.main_stream_url}
+          fullWidth
+        />
+        {!showDeviceFields && (
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<TravelExploreIcon />}
+            loading={probing}
+            loadingPosition="start"
+            disabled={!canProbe}
+            onClick={() => void handleProbe()}
+            sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+          >
+            {t('cameraForm.probeStreamButton')}
+          </Button>
+        )}
+      </Stack>
+
+      <DetectedStreamInfoBanner
+        streamInfo={form.streamInfo}
+        subStreamInfo={form.subStreamInfo}
+        videoTranscode={form.videoTranscode}
+        audioTranscode={form.audioTranscode}
+      />
+
+      <TextField
+        size="small"
+        label={t('cameraForm.subStreamLabel')}
+        {...streamPlaceholder(camera?.sub_stream_url)}
+        helperText={isEdit ? t('cameraForm.streamUrlKeepHelper') : undefined}
+        value={form.subStreamUrl}
+        onChange={(e) => updateField('subStreamUrl', e.target.value)}
+        fullWidth
+      />
+      <TextField
+        size="small"
+        label={t('cameraForm.snapshotUrlLabel')}
+        value={form.snapshotUrl}
+        onChange={(e) => updateField('snapshotUrl', e.target.value)}
+        fullWidth
+      />
+
+      <FormControl size="small" fullWidth>
+        <InputLabel id="cam-control-label">{t('cameraForm.controlInterfaceLabel')}</InputLabel>
+        <Select
+          labelId="cam-control-label"
+          label={t('cameraForm.controlInterfaceLabel')}
+          value={form.protocol}
+          disabled={probing}
+          onChange={(e) => handleProtocolChange(e.target.value as CameraProtocol)}
+        >
+          <MenuItem value="rtsp">{t('common.none')}</MenuItem>
+          <MenuItem value="onvif">{t('protocol.onvif')}</MenuItem>
+          <MenuItem value="tapo">{t('protocol.tapo')}</MenuItem>
+        </Select>
+      </FormControl>
+
       {showDeviceFields && (
         <Stack spacing={2} sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 1.5 }}>
           <Box
             sx={{
               display: 'grid',
               gap: 2,
-              gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr 1fr' },
+              gridTemplateColumns: {
+                xs: '1fr',
+                sm: form.protocol === 'tapo' ? '2fr 1fr 1fr' : '2fr 1fr',
+              },
             }}
           >
             <TextField
@@ -613,7 +650,7 @@ export function CameraFormDialog({
               startIcon={<TravelExploreIcon />}
               loading={probing}
               loadingPosition="start"
-              disabled={!form.host.trim()}
+              disabled={!canProbe}
               onClick={() => void handleProbe()}
             >
               {t('cameraForm.probeButton')}
@@ -626,53 +663,6 @@ export function CameraFormDialog({
           </Stack>
         </Stack>
       )}
-
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
-        <TextField
-          size="small"
-          label={t('cameraForm.mainStreamLabel')}
-          value={form.mainStreamUrl}
-          onChange={(e) => updateField('mainStreamUrl', e.target.value)}
-          required
-          fullWidth
-        />
-        {!showDeviceFields && (
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<TravelExploreIcon />}
-            loading={probing}
-            loadingPosition="start"
-            disabled={!form.mainStreamUrl.trim()}
-            onClick={() => void handleProbe()}
-            sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-          >
-            {t('cameraForm.probeStreamButton')}
-          </Button>
-        )}
-      </Stack>
-
-      <DetectedStreamInfoBanner
-        streamInfo={form.streamInfo}
-        subStreamInfo={form.subStreamInfo}
-        videoTranscode={form.videoTranscode}
-        audioTranscode={form.audioTranscode}
-      />
-
-      <TextField
-        size="small"
-        label={t('cameraForm.subStreamLabel')}
-        value={form.subStreamUrl}
-        onChange={(e) => updateField('subStreamUrl', e.target.value)}
-        fullWidth
-      />
-      <TextField
-        size="small"
-        label={t('cameraForm.snapshotUrlLabel')}
-        value={form.snapshotUrl}
-        onChange={(e) => updateField('snapshotUrl', e.target.value)}
-        fullWidth
-      />
 
       <Box
         sx={{
