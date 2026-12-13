@@ -1,0 +1,109 @@
+# Owl NVR example production configuration.
+# Unknown keys are rejected on startup so configuration typos fail fast.
+
+[server]
+# HTTP listener for the REST API (/api/v1) and embedded Web Console.
+listen_addr = "0.0.0.0:8080"
+# Optional external base URL used when building OAuth2 redirects or relay links.
+public_base_url = ""
+# Enable built-in RTSP relay server (rtsp://<host>:8554/<camera-slug>/<main|sub>).
+rtsp_relay_enabled = true
+rtsp_listen_addr = "0.0.0.0:8554"
+
+[storage]
+# SQLite catalog database (WAL mode).
+database_path = "/var/lib/owl/owl.db"
+# Directory for 15-minute crash-safe fMP4 recording segments.
+recordings_dir = "/var/lib/owl/recordings"
+# Directory for event snapshot JPEGs.
+snapshots_dir = "/var/lib/owl/snapshots"
+# Recording segment rotation interval in minutes.
+segment_duration_minutes = 15
+# Optional hard cap in bytes across all recordings (0 = unlimited, rely on min_free_* and retention).
+# Seeded into system_settings on first boot and editable at runtime via /api/v1/system/settings.
+max_storage_bytes = 0
+# Minimum free space reserved on each recordings filesystem (default: 1 GiB).
+# Owl enforces whichever of min_free_bytes and min_free_percent reserves more free space via FIFO pruning.
+min_free_bytes = 1073741824
+# Minimum free space percentage reserved on each recordings filesystem (0..95, default: 5.0%).
+min_free_percent = 5.0
+# Default age-based retention in days for cameras without a per-camera override.
+default_retention_days = 14
+# Minimum interval in seconds between automatic event screenshots per camera (0 = no rate limit).
+event_snapshot_min_interval_sec = 5
+# Days to retain operation audit logs.
+log_retention_days = 90
+
+[media]
+# FFmpeg and FFprobe binaries used for optional per-camera transcoding, stream probing,
+# and snapshot extraction fallback when a camera exposes no HTTP snapshot URL.
+ffmpeg_binary = "ffmpeg"
+ffprobe_binary = "ffprobe"
+# Hardware acceleration backend for FFmpeg transcoding: "auto", "none", "vaapi", "videotoolbox", "nvenc", or "qsv".
+hwaccel = "auto"
+# DRM render node passed to VAAPI/QSV hardware transcoding on Linux.
+vaapi_device = "/dev/dri/renderD128"
+# In-memory JPEG snapshot cache duration in milliseconds.
+snapshot_cache_ttl_ms = 1000
+# Maximum exponential backoff in seconds between camera reconnect attempts.
+reconnect_max_delay_sec = 30
+
+[detector]
+# Optional Frigate-style motion-gated YOLO object detection sidecar.
+enabled = false
+# Backend mode: "managed" (spawn local owl_detector.py) or "remote" (HTTP endpoint).
+backend = "managed"
+python_binary = "python3"
+script_path = "/usr/local/share/owl/owl_detector.py"
+# Required when backend = "remote" (e.g. "http://127.0.0.1:9000").
+endpoint = ""
+model_path = "/var/lib/owl/models/yolov8n.onnx"
+# Persistent OpenVINO model compilation cache directory (cuts startup from ~3s to ~50ms).
+cache_dir = "/var/lib/owl/model-cache"
+# Inference device preference: "AUTO" (prefers iGPU when available), "GPU", or "CPU".
+device = "AUTO"
+# Frame sampling rate per AI-enabled camera (1..15 FPS).
+sample_fps = 2
+# Minimum detection confidence threshold (0.05..0.99).
+min_confidence = 0.50
+# Run lightweight pure-Go luminance motion gating before invoking YOLO inference.
+motion_gated = true
+# COCO labels that emit AI detection events.
+labels = ["person", "cat", "dog", "car", "truck", "bicycle", "motorcycle"]
+# Per-camera/label cooldown in seconds between emitted AI events.
+event_cooldown_sec = 15
+
+[backup]
+# Number of concurrent background upload workers for S3 and Octopus remote backups.
+worker_concurrency = 2
+# Polling interval in seconds for due or retryable backup upload jobs.
+poll_interval_sec = 15
+
+[auth]
+# Initial local administrator username created when no active local admin exists.
+bootstrap_admin_username = "admin"
+# Optional initial local admin password (overridden by OWL_BOOTSTRAP_ADMIN_PASSWORD).
+# Leave empty to auto-generate a 20-character password printed once on first boot.
+bootstrap_admin_password = ""
+# Optional initial admin API key (overridden by OWL_BOOTSTRAP_API_KEY).
+bootstrap_api_key = ""
+# Lifetime of browser/bearer login sessions in hours (168 = 7 days).
+session_ttl_hours = 168
+
+[auth.oauth2]
+# Optional OAuth2 / OIDC single sign-on (local username/password login remains always available).
+enabled = false
+provider_name = "SSO"
+client_id = ""
+# Secret can also be supplied via OWL_OAUTH2_CLIENT_SECRET.
+client_secret = ""
+auth_url = ""
+token_url = ""
+# Optional UserInfo endpoint; if empty, claims are extracted from the JWT id_token payload.
+user_info_url = ""
+redirect_url = ""
+scopes = ["openid", "profile", "email"]
+# Default role assigned to newly provisioned OAuth2 users ("viewer" or "admin").
+default_role = "viewer"
+# Email addresses automatically granted the "admin" role on OAuth2 sign-in.
+admin_emails = []

@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install deadcode analyzer
+        run: go install golang.org/x/tools/cmd/deadcode@latest
+
+      - name: Check gofmt formatting
+        run: |
+          unformatted="$(gofmt -s -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Check Go modernize fixes
+        run: go fix -diff ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+
+      - name: Check unreachable functions with deadcode
+        run: |
+          dead="$(deadcode -test ./...)"
+          if [ -n "$dead" ]; then
+            echo "Unreachable functions detected:"
+            echo "$dead"
+            exit 1
+          fi
+
+      - name: Run Go tests with race detector
+        run: go test -race -coverprofile=coverage.out ./...
+
+  frontend:
+    name: Frontend (React + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Check formatting
+        run: npm --prefix frontend run format:check
+
+      - name: Run TypeScript typecheck
+        run: npm --prefix frontend run typecheck
+
+      - name: Run ESLint
+        run: npm --prefix frontend run lint
+
+      - name: Run Knip deadcode check
+        run: npm --prefix frontend run deadcode
+
+      - name: Run JSCPD duplicate code check
+        run: npm --prefix frontend run dupl
+
+      - name: Run frontend unit tests
+        run: npm --prefix frontend test
+
+      - name: Build frontend bundle
+        run: npm --prefix frontend run build
+
+      - name: Upload frontend build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+
+  package:
+    name: Package Single Binary & Container
+    needs:
+      - backend
+      - frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download frontend build artifact into web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: web/dist
+
+      - name: Build static Go binary with embedded UI
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/owl ./cmd/owl
+
+      - name: Build container image
+        run: docker build --build-arg WITH_DETECTOR=false -t owl:ci .

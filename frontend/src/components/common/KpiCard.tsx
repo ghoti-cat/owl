@@ -1,0 +1,135 @@
+import type { ReactNode } from 'react';
+import Box from '@mui/material/Box';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Stack from '@mui/material/Stack';
+import Tooltip from '@mui/material/Tooltip';
+import Typography from '@mui/material/Typography';
+
+interface KpiCardProps {
+  label: string;
+  value: ReactNode;
+  footer: string;
+  testId?: string;
+  icon?: ReactNode;
+  action?: ReactNode;
+  bar?: ReactNode;
+  tooltip?: ReactNode;
+  valueVariant?: 'h4' | 'h5' | 'subtitle1';
+  valueColor?: string;
+  compact?: boolean;
+}
+
+export function KpiCard({
+  label,
+  value,
+  footer,
+  testId,
+  icon,
+  action,
+  bar,
+  tooltip,
+  valueVariant = 'h4',
+  valueColor = 'text.primary',
+  compact = false,
+}: KpiCardProps) {
+  const card = (
+    <Card variant="outlined" data-testid={testId} sx={{ height: '100%', minWidth: 0 }}>
+      <CardContent
+        sx={{
+          ...(compact ? { py: 1.5, px: 2, '&:last-child': { pb: 1.5 }, gap: 1 } : {}),
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+        }}
+      >
+        {compact ? (
+          <>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+                {icon && (
+                  <Box sx={{ color: 'primary.main', display: 'flex', alignItems: 'center' }}>
+                    {icon}
+                  </Box>
+                )}
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  fontWeight={700}
+                  sx={{ textTransform: 'uppercase' }}
+                  noWrap
+                >
+                  {label}
+                </Typography>
+              </Stack>
+              <Typography
+                variant={valueVariant}
+                fontWeight={700}
+                color={valueColor}
+                sx={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}
+              >
+                {value}
+              </Typography>
+            </Stack>
+            {bar}
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              noWrap
+              title={footer}
+              sx={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {footer}
+            </Typography>
+          </>
+        ) : (
+          <>
+            <Box>
+              <Stack
+                direction="row"
+                justifyContent="space-between"
+                alignItems="flex-start"
+                spacing={1}
+              >
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ textTransform: 'uppercase' }}
+                  >
+                    {label}
+                  </Typography>
+                  <Typography
+                    variant={valueVariant}
+                    color={valueColor}
+                    sx={{
+                      mt: 0.75,
+                      mb: valueVariant === 'h4' ? 1 : 0.5,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {value}
+                  </Typography>
+                </Box>
+                {action}
+              </Stack>
+              {bar}
+            </Box>
+            <Typography variant="caption" color="text.secondary">
+              {footer}
+            </Typography>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+
+  return tooltip ? (
+    <Tooltip title={tooltip} arrow placement="top">
+      {card}
+    </Tooltip>
+  ) : (
+    card
+  );
+}

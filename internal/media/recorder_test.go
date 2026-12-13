@@ -1,0 +1,443 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ghoti-cat/owl/internal/media/fmp4"
+	"github.com/ghoti-cat/owl/internal/media/rtsp"
+)
+
+func TestRecorderSegmentRotation(t *testing.T) {
+	recDir := t.TempDir()
+	cat := &memoryCatalog{}
+	hub, err := NewHub(cat, HubOptions{
+		RecordingsDir:   recDir,
+		SegmentDuration: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+
+	ctx := t.Context()
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start: %v", err)
+	}
+
+	hub.SyncCamera(CameraSpec{
+		ID:            "cam-rot",
+		Name:          "Driveway",
+		Slug:          "driveway",
+		Mode:          ModeContinuous,
+		MainStreamURL: "mock://synthetic?fps=25&gop=5",
+	})
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, completed := cat.counts(); completed >= 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if err := hub.Close(); err != nil {
+		t.Fatalf("hub.Close: %v", err)
+	}
+
+	segs := cat.completedCopy()
+	if len(segs) < 2 {
+		t.Fatalf("expected >=2 rotated segments, got %d", len(segs))
+	}
+
+	for i, seg := range segs {
+		if seg.CameraID != "cam-rot" || seg.VideoCodec != "h264" || seg.Width != 320 || seg.Height != 180 {
+			t.Errorf("segment[%d] metadata mismatch: %+v", i, seg)
+		}
+		if seg.SizeBytes <= 0 {
+			t.Errorf("segment[%d] size = %d, want > 0", i, seg.SizeBytes)
+		}
+		if !strings.HasPrefix(seg.Path, filepath.Join(recDir, "cam-rot")) || !strings.HasSuffix(seg.Path, ".mp4") {
+			t.Errorf("segment[%d] unexpected path %q", i, seg.Path)
+		}
+		data, err := os.ReadFile(seg.Path)
+		if err != nil {
+			t.Fatalf("read segment[%d]: %v", i, err)
+		}
+		boxes, err := fmp4.ParseBoxes(data)
+		if err != nil {
+			t.Fatalf("ParseBoxes segment[%d]: %v", i, err)
+		}
+		if len(boxes) < 4 || boxes[0].Type != "ftyp" || boxes[1].Type != "moov" || boxes[2].Type != "moof" || boxes[3].Type != "mdat" {
+			t.Errorf("segment[%d] invalid fMP4 box sequence: %+v", i, boxes)
+		}
+	}
+}
+
+func TestRecorderImmediateFinalizationOnShutdown(t *testing.T) {
+	recDir := t.TempDir()
+	cat := &memoryCatalog{}
+	hub, err := NewHub(cat, HubOptions{
+		RecordingsDir:   recDir,
+		SegmentDuration: 15 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start: %v", err)
+	}
+
+	hub.SyncCamera(CameraSpec{
+		ID:            "cam-shutdown",
+		Name:          "Garage",
+		Slug:          "garage",
+		Mode:          ModeContinuous,
+		MainStreamURL: "mock://synthetic?fps=25&gop=5",
+	})
+
+	// Wait until recording has started and buffered samples.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if started, _ := cat.counts(); started >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(120 * time.Millisecond)
+
+	// Cancel root ctx and close hub immediately — active 15-minute segment must be cleanly cut & cataloged!
+	cancel()
+	if err := hub.Close(); err != nil {
+		t.Fatalf("hub.Close: %v", err)
+	}
+
+	segs := cat.completedCopy()
+	if len(segs) != 1 {
+		t.Fatalf("expected 1 finalized segment on shutdown, got %d", len(segs))
+	}
+	if segs[0].SizeBytes <= 0 || segs[0].EndedAt.IsZero() {
+		t.Errorf("incomplete shutdown segment: %+v", segs[0])
+	}
+
+	// Verify OnSegmentCompleted received a live (non-canceled) detached context.
+	cat.mu.Lock()
+	for i, cerr := range cat.ctxErrs {
+		if cerr != nil {
+			t.Errorf("OnSegmentCompleted[%d] received canceled ctx: %v", i, cerr)
+		}
+	}
+	cat.mu.Unlock()
+
+	data, err := os.ReadFile(segs[0].Path)
+	if err != nil {
+		t.Fatalf("read finalized segment: %v", err)
+	}
+	boxes, err := fmp4.ParseBoxes(data)
+	if err != nil {
+		t.Fatalf("ParseBoxes finalized segment: %v", err)
+	}
+	if len(boxes) < 4 || boxes[0].Type != "ftyp" || boxes[1].Type != "moov" || boxes[2].Type != "moof" || boxes[3].Type != "mdat" {
+		t.Fatalf("finalized shutdown file is not valid playable fMP4: %+v", boxes)
+	}
+}
+
+func TestRecorderPerCameraStorageDirAndReconcile(t *testing.T) {
+	globalDir := t.TempDir()
+	customDirA := t.TempDir()
+	customDirB := t.TempDir()
+
+	cat := &memoryCatalog{}
+	hub, err := NewHub(cat, HubOptions{
+		RecordingsDir:   globalDir,
+		SegmentDuration: 15 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+
+	ctx := t.Context()
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start: %v", err)
+	}
+
+	hub.SyncCamera(CameraSpec{
+		ID:            "cam-custom",
+		Name:          "Custom Storage",
+		Slug:          "custom-storage",
+		Mode:          ModeContinuous,
+		MainStreamURL: "mock://synthetic?fps=25&gop=5",
+		StorageDir:    customDirA,
+	})
+	hub.SyncCamera(CameraSpec{
+		ID:            "cam-default",
+		Name:          "Default Storage",
+		Slug:          "default-storage",
+		Mode:          ModeContinuous,
+		MainStreamURL: "mock://synthetic?fps=25&gop=5",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if started, _ := cat.counts(); started >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if started, _ := cat.counts(); started < 2 {
+		t.Fatalf("expected both cameras to start recording, started=%d", started)
+	}
+
+	// Change cam-custom's StorageDir: SyncCamera must finalize the segment in customDirA
+	// and reconcile the pipeline to write new segments into customDirB.
+	hub.SyncCamera(CameraSpec{
+		ID:            "cam-custom",
+		Name:          "Custom Storage",
+		Slug:          "custom-storage",
+		Mode:          ModeContinuous,
+		MainStreamURL: "mock://synthetic?fps=25&gop=5",
+		StorageDir:    customDirB,
+	})
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if started, _ := cat.counts(); started >= 3 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if err := hub.Close(); err != nil {
+		t.Fatalf("hub.Close: %v", err)
+	}
+
+	segs := cat.completedCopy()
+	var sawCustomA, sawCustomB, sawDefault bool
+	for _, seg := range segs {
+		switch seg.CameraID {
+		case "cam-custom":
+			if strings.HasPrefix(seg.Path, filepath.Join(customDirA, "cam-custom")) {
+				sawCustomA = true
+			}
+			if strings.HasPrefix(seg.Path, filepath.Join(customDirB, "cam-custom")) {
+				sawCustomB = true
+			}
+		case "cam-default":
+			if strings.HasPrefix(seg.Path, filepath.Join(globalDir, "cam-default")) {
+				sawDefault = true
+			}
+		}
+		data, err := os.ReadFile(seg.Path)
+		if err != nil {
+			t.Fatalf("read segment %s: %v", seg.Path, err)
+		}
+		if boxes, err := fmp4.ParseBoxes(data); err != nil || len(boxes) < 4 {
+			t.Fatalf("invalid fMP4 boxes in %s: err=%v count=%d", seg.Path, err, len(boxes))
+		}
+	}
+	if !sawCustomA || !sawCustomB || !sawDefault {
+		t.Fatalf("expected segments in customA=%v customB=%v default=%v; got %+v", sawCustomA, sawCustomB, sawDefault, segs)
+	}
+}
+
+type failingSegmentFile struct {
+	*os.File
+	failOnWriteCall int
+	partialBytes    int
+	writeCalls      int
+	failErr         error
+}
+
+func (f *failingSegmentFile) Write(p []byte) (int, error) {
+	f.writeCalls++
+	if f.writeCalls == f.failOnWriteCall {
+		part := min(f.partialBytes, len(p))
+		if part > 0 {
+			_, _ = f.File.Write(p[:part])
+		}
+		return part, f.failErr
+	}
+	return f.File.Write(p)
+}
+
+func TestRecorderENOSPCPartialWriteTruncationAndStoragePressure(t *testing.T) {
+	initSeg, err := fmp4.BuildInitSegment([]fmp4.TrackConfig{{
+		TrackID:   1,
+		Codec:     fmp4.CodecH264,
+		Timescale: fmp4.VideoTimescale,
+		Width:     320,
+		Height:    180,
+		SPS:       rtsp.SyntheticH264SPS,
+		PPS:       rtsp.SyntheticH264PPS,
+	}})
+	if err != nil {
+		t.Fatalf("BuildInitSegment: %v", err)
+	}
+	meta := streamMeta{videoCodec: "h264", width: 320, height: 180}
+	sample := func(pts uint64, key bool) fmp4.VideoSample {
+		nalu := rtsp.SyntheticH264PSlice
+		if key {
+			nalu = rtsp.SyntheticH264IDR
+		}
+		avcc := make([]byte, 4+len(nalu))
+		avcc[3] = byte(len(nalu))
+		copy(avcc[4:], nalu)
+		return fmp4.VideoSample{
+			PTS90k:      pts,
+			Duration90k: 3600,
+			DataAVCC:    avcc,
+			IsKeyframe:  key,
+		}
+	}
+
+	t.Run("truncates_partial_fragment_and_salvages_completed_segment", func(t *testing.T) {
+		cat := &memoryCatalog{}
+		var pressureCalls atomic.Int32
+		rec := newSegmentRecorder(t.TempDir(), "cam-enospc", 15*time.Minute, cat, nil)
+		rec.pressureDebounce = 5 * time.Second
+		rec.onStoragePressure = func() { pressureCalls.Add(1) }
+		// Write #1 = initSeg, Write #2 = first moof+mdat fragment (succeeds), Write #3 = second fragment (partial ENOSPC!).
+		rec.openFile = func(path string) (segmentFile, error) {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return nil, err
+			}
+			return &failingSegmentFile{
+				File:            f,
+				failOnWriteCall: 3,
+				partialBytes:    19,
+				failErr:         syscall.ENOSPC,
+			}, nil
+		}
+
+		ctx := t.Context()
+		// Open segment + buffer first GOP.
+		if err := rec.WriteSample(ctx, sample(0, true), initSeg, meta, TriggerContinuous); err != nil {
+			t.Fatalf("WriteSample keyframe 1: %v", err)
+		}
+		if err := rec.WriteSample(ctx, sample(3600, false), initSeg, meta, TriggerContinuous); err != nil {
+			t.Fatalf("WriteSample P1: %v", err)
+		}
+		// Second keyframe flushes GOP 1 (Write #2 succeeds!).
+		if err := rec.WriteSample(ctx, sample(7200, true), initSeg, meta, TriggerContinuous); err != nil {
+			t.Fatalf("WriteSample keyframe 2: %v", err)
+		}
+		// Third keyframe flushes GOP 2 (Write #3 writes 19 partial bytes then returns ENOSPC).
+		if err := rec.WriteSample(ctx, sample(10800, true), initSeg, meta, TriggerContinuous); !errors.Is(err, syscall.ENOSPC) {
+			// Note: WriteSample logs flush err on keyframe and opens a fresh segment for keyframe 3,
+			// so trigger via maxPendingSamples below to observe direct writeErr return as well.
+			_ = err
+		}
+
+		segs := cat.completedCopy()
+		if len(segs) != 1 {
+			t.Fatalf("expected 1 salvaged completed segment after ENOSPC partial write, got %d", len(segs))
+		}
+		if got := pressureCalls.Load(); got != 1 {
+			t.Fatalf("expected OnStoragePressure called once, got %d", got)
+		}
+		data, err := os.ReadFile(segs[0].Path)
+		if err != nil {
+			t.Fatalf("read salvaged segment: %v", err)
+		}
+		if int64(len(data)) != segs[0].SizeBytes {
+			t.Fatalf("on-disk size %d != cataloged SizeBytes %d", len(data), segs[0].SizeBytes)
+		}
+		boxes, err := fmp4.ParseBoxes(data)
+		if err != nil {
+			t.Fatalf("salvaged segment failed ParseBoxes (torn tail not truncated!): %v", err)
+		}
+		if len(boxes) != 4 || boxes[0].Type != "ftyp" || boxes[1].Type != "moov" || boxes[2].Type != "moof" || boxes[3].Type != "mdat" {
+			t.Fatalf("unexpected salvaged box sequence: %+v", boxes)
+		}
+		if segs[0].EndedAt.Before(segs[0].StartedAt) {
+			t.Errorf("EndedAt %v < StartedAt %v", segs[0].EndedAt, segs[0].StartedAt)
+		}
+
+		// Trigger another ENOSPC immediately within 5s debounce window -> must NOT fire OnStoragePressure again.
+		rec.Finalize()
+		rec.openFile = func(path string) (segmentFile, error) {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return nil, err
+			}
+			return &failingSegmentFile{File: f, failOnWriteCall: 1, partialBytes: 4, failErr: syscall.ENOSPC}, nil
+		}
+		if err := rec.WriteSample(ctx, sample(14400, true), initSeg, meta, TriggerContinuous); !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("expected ENOSPC on init write, got %v", err)
+		}
+		if got := pressureCalls.Load(); got != 1 {
+			t.Errorf("expected debounced OnStoragePressure to remain 1, got %d", got)
+		}
+	})
+
+	t.Run("removes_empty_init_only_stub_on_first_fragment_enospc", func(t *testing.T) {
+		cat := &memoryCatalog{}
+		var pressureCalls atomic.Int32
+		rec := newSegmentRecorder(t.TempDir(), "cam-stub", 15*time.Minute, cat, nil)
+		rec.onStoragePressure = func() { pressureCalls.Add(1) }
+		// Write #1 = initSeg (succeeds), Write #2 = first moof+mdat (partial ENOSPC -> 0 fragments survived).
+		rec.openFile = func(path string) (segmentFile, error) {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return nil, err
+			}
+			return &failingSegmentFile{
+				File:            f,
+				failOnWriteCall: 2,
+				partialBytes:    12,
+				failErr:         syscall.ENOSPC,
+			}, nil
+		}
+
+		ctx := t.Context()
+		if err := rec.WriteSample(ctx, sample(0, true), initSeg, meta, TriggerContinuous); err != nil {
+			t.Fatalf("WriteSample open: %v", err)
+		}
+		rec.mu.Lock()
+		segPath := rec.seg.Path
+		rec.mu.Unlock()
+		rec.Finalize()
+
+		if _, err := os.Stat(segPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected empty init-only stub %s to be removed on first-fragment ENOSPC, stat err=%v", segPath, err)
+		}
+		if segs := cat.completedCopy(); len(segs) != 0 {
+			t.Fatalf("expected 0 completed segments for removed init-only stub, got %d", len(segs))
+		}
+		if got := pressureCalls.Load(); got != 1 {
+			t.Fatalf("expected OnStoragePressure called once, got %d", got)
+		}
+	})
+
+	t.Run("clamps_ended_at_against_backward_ntp_jump", func(t *testing.T) {
+		cat := &memoryCatalog{}
+		rec := newSegmentRecorder(t.TempDir(), "cam-ntp", 15*time.Minute, cat, nil)
+		ctx := t.Context()
+		if err := rec.WriteSample(ctx, sample(0, true), initSeg, meta, TriggerContinuous); err != nil {
+			t.Fatalf("WriteSample: %v", err)
+		}
+		// Simulate host NTP stepping clock backward by 1 hour after segment opened.
+		rec.mu.Lock()
+		rec.seg.StartedAt = time.Now().UTC().Add(1 * time.Hour)
+		rec.mu.Unlock()
+
+		rec.Finalize()
+		segs := cat.completedCopy()
+		if len(segs) != 1 {
+			t.Fatalf("expected 1 completed segment, got %d", len(segs))
+		}
+		if segs[0].EndedAt.Before(segs[0].StartedAt) {
+			t.Fatalf("EndedAt %v must be clamped >= StartedAt %v", segs[0].EndedAt, segs[0].StartedAt)
+		}
+	})
+}

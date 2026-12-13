@@ -1,0 +1,48 @@
+import { useCallback } from 'react';
+import Box from '@mui/material/Box';
+import { api } from '../api/client';
+import { PtzDirectionPad } from './common/PtzDirectionPad';
+
+interface InTilePtzOverlayProps {
+  cameraId: string;
+  disabled?: boolean;
+}
+
+export function InTilePtzOverlay({ cameraId, disabled = false }: InTilePtzOverlayProps) {
+  const handleMove = useCallback(
+    (pan: number, tilt: number, zoom: number) => {
+      api.cameraPTZ(cameraId, { action: 'move', pan, tilt, zoom }).catch(() => undefined);
+    },
+    [cameraId],
+  );
+
+  const handleStop = useCallback(() => {
+    api.cameraPTZ(cameraId, { action: 'stop' }).catch(() => undefined);
+  }, [cameraId]);
+
+  return (
+    <Box
+      data-testid={`in-tile-ptz-${cameraId}`}
+      onDoubleClick={(e) => e.stopPropagation()}
+      sx={{
+        position: 'absolute',
+        right: 10,
+        bottom: 10,
+        zIndex: 3,
+        p: 0.75,
+        borderRadius: 1.5,
+        bgcolor: 'rgba(6, 14, 13, 0.78)',
+        backdropFilter: 'blur(6px)',
+        border: '1px solid rgba(94, 234, 212, 0.25)',
+      }}
+    >
+      <PtzDirectionPad
+        mode="hold"
+        variant="overlay"
+        disabled={disabled}
+        onMove={handleMove}
+        onStop={handleStop}
+      />
+    </Box>
+  );
+}

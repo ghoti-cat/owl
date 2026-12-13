@@ -1,0 +1,24 @@
+services:
+  owl:
+    build: .
+    image: owl:latest
+    container_name: owl
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8554:8554"
+    # Uncomment host networking on Linux if you want LAN ONVIF WS-Discovery
+    # multicast (UDP 239.255.255.250:3702) from inside the container:
+    # network_mode: host
+    # Uncomment /dev/dri on Linux hosts with Intel/AMD GPUs to enable hardware
+    # VAAPI FFmpeg transcoding and OpenVINO iGPU YOLO object detection:
+    # devices:
+    #   - "/dev/dri:/dev/dri"
+    volumes:
+      - "/etc/owl:/etc/owl"
+      - "/var/lib/owl:/var/lib/owl"
+      # Optional: mount a dedicated high-capacity disk at /var/lib/owl/recordings
+    environment:
+      - "OWL_BOOTSTRAP_ADMIN_PASSWORD=${OWL_BOOTSTRAP_ADMIN_PASSWORD:-}"
+      - "OWL_BOOTSTRAP_API_KEY=${OWL_BOOTSTRAP_API_KEY:-}"
+      - "OWL_OAUTH2_CLIENT_SECRET=${OWL_OAUTH2_CLIENT_SECRET:-}"

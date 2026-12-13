@@ -1,0 +1,60 @@
+# Owl NVR local development configuration.
+# Uses ./data paths and fixed dev credentials for fast local testing.
+
+[server]
+listen_addr = "0.0.0.0:8081"
+public_base_url = "http://127.0.0.1:8081"
+rtsp_relay_enabled = true
+rtsp_listen_addr = "0.0.0.0:8554"
+
+[storage]
+database_path = "./data/owl.db"
+recordings_dir = "./data/recordings"
+snapshots_dir = "./data/snapshots"
+segment_duration_minutes = 15
+max_storage_bytes = 0
+min_free_bytes = 1073741824
+min_free_percent = 5.0
+default_retention_days = 14
+event_snapshot_min_interval_sec = 5
+log_retention_days = 90
+
+[media]
+ffmpeg_binary = "ffmpeg"
+ffprobe_binary = "ffprobe"
+hwaccel = "auto"
+vaapi_device = "/dev/dri/renderD128"
+snapshot_cache_ttl_ms = 1000
+reconnect_max_delay_sec = 10
+
+[detector]
+enabled = false
+backend = "managed"
+python_binary = "python3"
+script_path = "./tools/owl-detector/owl_detector.py"
+endpoint = ""
+model_path = "./data/models/yolov8n.onnx"
+cache_dir = "./data/model-cache"
+device = "AUTO"
+sample_fps = 2
+min_confidence = 0.50
+motion_gated = true
+labels = ["person", "cat", "dog", "car", "truck", "bicycle", "motorcycle"]
+event_cooldown_sec = 15
+
+[backup]
+worker_concurrency = 2
+poll_interval_sec = 15
+
+[auth]
+bootstrap_admin_username = "admin"
+bootstrap_admin_password = "owl-dev-password"
+bootstrap_api_key = "owl_dev_admin_key"
+session_ttl_hours = 168
+
+[auth.oauth2]
+enabled = false
+provider_name = "SSO"
+scopes = ["openid", "profile", "email"]
+default_role = "viewer"
+admin_emails = []

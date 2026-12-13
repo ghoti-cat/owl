@@ -1,0 +1,5 @@
+openvino>=2024.0
+numpy>=1.24.0
+Pillow>=10.0.0
+# Optional fallback engine (e.g. macOS CoreML / CUDA / CPU when OpenVINO is unavailable):
+# onnxruntime>=1.17.0
