@@ -500,10 +500,12 @@ function TrackRow({
       {track.recordings.map((seg) => {
         const segStart = Date.parse(seg.started_at);
         if (Number.isNaN(segStart)) return null;
-        const durMs = seg.duration_ms > 0 ? seg.duration_ms : 15 * 60 * 1000;
+        const segEnd = seg.ended_at
+          ? Date.parse(seg.ended_at)
+          : segStart + Math.max(seg.duration_ms, 15 * 60 * 1000);
         const clampedStart = Math.max(windowStartMs, segStart);
-        const clampedEnd = Math.min(windowEndMs, segStart + durMs);
-        if (clampedEnd <= clampedStart) return null;
+        const clampedEnd = Math.min(windowEndMs, segEnd);
+        if (!Number.isFinite(clampedEnd) || clampedEnd <= clampedStart) return null;
 
         const leftPct = ((clampedStart - windowStartMs) / windowMs) * 100;
         const widthPct = Math.max(0.45, ((clampedEnd - clampedStart) / windowMs) * 100);
@@ -535,7 +537,7 @@ function TrackRow({
                     ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
                     : 0;
                 const ts = Math.round(clampedStart + ratio * (clampedEnd - clampedStart));
-                onSeekTimestamp(ts, seg);
+                onSeekTimestamp(Math.min(ts, clampedEnd - 1), seg);
               }}
               sx={{
                 position: 'absolute',
@@ -580,9 +582,12 @@ function TrackRow({
               type="button"
               data-testid={`timeline-event-pin-${evt.id}`}
               aria-label={pinTitle}
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => {
                 event.stopPropagation();
-                onSeekTimestamp(ts);
+                const linked = track.recordings.find((seg) => seg.id === evt.recording_id);
+                if (linked) onSeekTimestamp(ts, linked);
+                else onSeekTimestamp(ts);
               }}
               sx={{
                 position: 'absolute',

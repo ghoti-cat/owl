@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Camera } from '../api/types';
+import type { Camera, RecordingSegment } from '../api/types';
 import { LiveCameraTile } from '../components/LiveCameraTile';
 import { LiveStreamPlayer } from '../components/LiveStreamPlayer';
 import { CamerasPage } from '../pages/CamerasPage';
@@ -80,6 +80,156 @@ function makeCamera(state: string): Camera {
     updated_at: '2026-12-09T00:00:00Z',
   };
 }
+
+function recording(id: string, startMs: number, durationMs: number): RecordingSegment {
+  const start = new Date(startMs).toISOString();
+  return {
+    id,
+    camera_id: 'cam-1',
+    path: `${id}.mp4`,
+    trigger: 'continuous',
+    status: durationMs ? 'completed' : 'recording',
+    video_codec: 'h264',
+    audio_codec: '',
+    width: 1920,
+    height: 1080,
+    started_at: start,
+    ended_at: durationMs ? new Date(startMs + durationMs).toISOString() : null,
+    duration_ms: durationMs,
+    size_bytes: 1024,
+    created_at: start,
+  };
+}
+
+describe('recording day boundaries, pagination and event markers', () => {
+  const midnight = new Date(2026, 11, 9).getTime();
+  const overnight = recording('overnight', midnight - 299_500, 900_000);
+
+  it('jumps to the first keyframe when an event precedes its recording', async () => {
+    const at = new Date(midnight + 600_000).toISOString();
+    const segment = { ...recording('first', Date.parse(at) + 990, 120_000), trigger: 'event' };
+    const event = {
+      id: 'motion',
+      camera_id: segment.camera_id,
+      type: 'motion',
+      source: 'onvif',
+      occurred_at: at,
+      recording_id: segment.id,
+      summary: '',
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/cameras') return jsonResponse({ cameras: [makeCamera('online')] });
+      if (url.startsWith('/api/v1/recordings'))
+        return jsonResponse({ recordings: [segment], total: 1 });
+      if (url.startsWith('/api/v1/events')) return jsonResponse({ events: [event], total: 1 });
+      return jsonResponse({}, 404);
+    });
+    renderWithProviders(
+      <RecordingsPage />,
+      `/recordings?camera_id=cam-1&date=2026-12-09&at=${at}&recording_id=first`,
+    );
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    expect(tile.querySelector('video')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/recordings/first/stream'),
+    );
+    fireEvent.click(screen.getByTestId('timeline-event-pin-motion'));
+    expect(tile.querySelector('video')?.currentTime).toBe(0);
+  });
+
+  it('loads older recordings and event markers beyond the first 200 results', async () => {
+    const recordings = Array.from({ length: 201 }, (_, i) =>
+      recording(`rec-${i}`, midnight + (200 - i) * 300_000, 300_000),
+    );
+    const events = recordings.map((seg) => ({
+      id: `evt-${seg.id}`,
+      camera_id: seg.camera_id,
+      type: 'motion',
+      source: 'onvif',
+      summary: '',
+      occurred_at: seg.started_at,
+    }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const { pathname, searchParams } = new URL(String(input), 'http://127.0.0.1');
+      if (pathname === '/api/v1/cameras') return jsonResponse({ cameras: [makeCamera('online')] });
+      const offset = Number(searchParams.get('offset'));
+      const end = offset + Number(searchParams.get('limit'));
+      if (pathname === '/api/v1/recordings') {
+        return jsonResponse({
+          recordings: recordings.slice(offset, end),
+          total: recordings.length,
+        });
+      }
+      if (pathname === '/api/v1/events') {
+        return jsonResponse({ events: events.slice(offset, end), total: events.length });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<RecordingsPage />, '/recordings?date=2026-12-09&recording_id=rec-200');
+    expect(await screen.findByTestId('timeline-event-pin-evt-rec-200')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^timeline-event-pin-/)).toHaveLength(201);
+    expect(screen.getByTestId('sync-player-tile-cam-1').querySelector('video')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/recordings/rec-200/stream'),
+    );
+  });
+
+  it('plays the in-day portion of an overnight recording and disables deletion while recording', async () => {
+    const active = recording('active', midnight + 3_600_000, 0);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/cameras') return jsonResponse({ cameras: [makeCamera('recording')] });
+      if (url.startsWith('/api/v1/recordings')) {
+        return jsonResponse({ recordings: [active, overnight], total: 2 });
+      }
+      if (url.startsWith('/api/v1/events')) return jsonResponse({ events: [], total: 0 });
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<RecordingsPage />, '/recordings?date=2026-12-09&recording_id=overnight');
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    expect(tile.querySelector('video')?.currentTime).toBe(299.5);
+    const [completedDelete, activeDelete] = screen.getAllByRole('button', { name: 'Delete' });
+    expect(completedDelete).toBeEnabled();
+    expect(activeDelete).toBeDisabled();
+    const [first, second] = screen.getAllByRole('button', { name: 'Play' });
+    fireEvent.click(second!);
+    expect(tile.querySelector('video')?.currentTime).toBe(0);
+    fireEvent.click(first!);
+    expect(tile.querySelector('video')?.currentTime).toBe(299.5);
+  });
+
+  it('seeks once to the linked event instead of scrubbing under its marker', () => {
+    const ts = midnight + 60_000;
+    const event = {
+      id: 'evt',
+      camera_id: 'cam-1',
+      type: 'motion',
+      source: 'onvif',
+      summary: '',
+      recording_id: overnight.id,
+      occurred_at: new Date(ts).toISOString(),
+    };
+    const onSeek = vi.fn();
+    renderWithProviders(
+      <RecordingTimeline
+        dayStartMs={midnight}
+        tracks={[
+          { cameraId: 'cam-1', cameraName: 'Porch', recordings: [overnight], events: [event] },
+        ]}
+        playheadMs={midnight}
+        selectedRecordingIds={new Set()}
+        onSeekTimestamp={onSeek}
+      />,
+    );
+    const marker = screen.getByTestId('timeline-event-pin-evt');
+    fireEvent.pointerDown(marker);
+    fireEvent.click(marker);
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(ts, overnight);
+  });
+});
 
 describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker', () => {
   const originalEventSource = window.EventSource;

@@ -402,15 +402,11 @@ func (s *Server) handleStreamRecording(w http.ResponseWriter, r *http.Request) e
 
 func (s *Server) handleDeleteRecording(w http.ResponseWriter, r *http.Request, id authIdentity) error {
 	ctx := r.Context()
-	rec, err := s.store.GetRecording(ctx, r.PathValue("id"))
+	removed, snapshotPaths, _, err := s.store.EvictRecordingWithEvents(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	safePath, pathErr := s.resolveRecordingPath(ctx, rec)
-	removed, snapshotPaths, _, err := s.store.EvictRecordingWithEvents(ctx, rec.ID)
-	if err != nil {
-		return err
-	}
+	safePath, pathErr := s.resolveRecordingPath(ctx, removed)
 	if pathErr != nil {
 		s.logger.Warn("skipping removal of recording outside configured storage roots", "recording_id", removed.ID, "path", removed.Path, "error", pathErr)
 	} else if rmErr := os.Remove(safePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {

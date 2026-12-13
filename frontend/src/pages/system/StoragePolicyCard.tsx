@@ -20,55 +20,68 @@ interface StoragePolicyCardProps {
   onError: (msg: string) => void;
 }
 
+type PolicyField = keyof SystemPolicySettings;
+
 export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyCardProps) {
   const { t } = useI18n();
-  const [minFreeGib, setMinFreeGib] = useState(() => bytesToGibString(settings.min_free_bytes));
-  const [minFreePercent, setMinFreePercent] = useState(() => String(settings.min_free_percent));
-  const [maxStorageGib, setMaxStorageGib] = useState(() =>
-    bytesToGibString(settings.max_storage_bytes),
-  );
-  const [retentionDays, setRetentionDays] = useState(() => String(settings.default_retention_days));
-  const [snapshotInterval, setSnapshotInterval] = useState(() =>
-    String(settings.event_snapshot_min_interval_sec),
-  );
+  const [confirmed, setConfirmed] = useState(settings);
+  const [draft, setDraft] = useState<Partial<Record<PolicyField, string>>>({});
   const [saving, setSaving] = useState(false);
 
-  const settingsKey = [
-    settings.min_free_bytes,
-    settings.min_free_percent,
-    settings.max_storage_bytes,
-    settings.default_retention_days,
-    settings.event_snapshot_min_interval_sec,
-  ].join(':');
-
   useEffect(() => {
-    setMinFreeGib(bytesToGibString(settings.min_free_bytes));
-    setMinFreePercent(String(settings.min_free_percent));
-    setMaxStorageGib(bytesToGibString(settings.max_storage_bytes));
-    setRetentionDays(String(settings.default_retention_days));
-    setSnapshotInterval(String(settings.event_snapshot_min_interval_sec));
-  }, [settingsKey, settings]);
+    setConfirmed(settings);
+  }, [settings]);
 
-  const parsedFreePct = Number.parseFloat(minFreePercent);
+  const defaults = {
+    min_free_bytes: bytesToGibString(confirmed.min_free_bytes),
+    min_free_percent: String(confirmed.min_free_percent),
+    max_storage_bytes: bytesToGibString(confirmed.max_storage_bytes),
+    default_retention_days: String(confirmed.default_retention_days),
+    event_snapshot_min_interval_sec: String(confirmed.event_snapshot_min_interval_sec),
+  };
+  const values = { ...defaults, ...draft };
+  const edited = Object.keys(draft) as PolicyField[];
+
+  const edit = (field: PolicyField, value: string) => {
+    setDraft((current) => {
+      const next = { ...current, [field]: value };
+      if (!saving && value === defaults[field]) delete next[field];
+      return next;
+    });
+  };
+
+  const parsedFreePct = Number.parseFloat(values.min_free_percent);
   const sliderFreePct = Number.isFinite(parsedFreePct)
     ? Math.min(95, Math.max(0, parsedFreePct))
     : 0;
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (saving || !edited.length) return;
     setSaving(true);
     try {
-      const parsedPct = Number.parseFloat(minFreePercent);
-      const parsedRetention = Number.parseInt(retentionDays, 10);
-      const parsedInterval = Number.parseInt(snapshotInterval, 10);
-      const updated = await api.updateSystemSettings({
-        min_free_bytes: gibStringToBytes(minFreeGib),
-        min_free_percent: Number.isFinite(parsedPct) ? Math.min(95, Math.max(0, parsedPct)) : 0,
-        max_storage_bytes: gibStringToBytes(maxStorageGib),
+      const parsedRetention = Number.parseInt(values.default_retention_days, 10);
+      const parsedInterval = Number.parseInt(values.event_snapshot_min_interval_sec, 10);
+      const parsed = {
+        min_free_bytes: gibStringToBytes(values.min_free_bytes),
+        min_free_percent: sliderFreePct,
+        max_storage_bytes: gibStringToBytes(values.max_storage_bytes),
         default_retention_days: Number.isFinite(parsedRetention) ? Math.max(1, parsedRetention) : 1,
         event_snapshot_min_interval_sec: Number.isFinite(parsedInterval)
           ? Math.max(0, parsedInterval)
           : 0,
+      };
+      const patch: Partial<SystemPolicySettings> = {};
+      for (const field of edited) patch[field] = parsed[field];
+      const updated = await api.updateSystemSettings(patch);
+      setConfirmed(updated);
+      // Edits made while the request was in flight still need to be saved.
+      setDraft((current) => {
+        const next = { ...current };
+        for (const field of edited) {
+          if (current[field] === draft[field]) delete next[field];
+        }
+        return next;
       });
       onSaved(updated);
     } catch (err: unknown) {
@@ -90,6 +103,7 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
             size="small"
             variant="contained"
             startIcon={<SaveOutlinedIcon />}
+            disabled={!edited.length}
             loading={saving}
             loadingPosition="start"
           >
@@ -114,8 +128,8 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
               size="small"
               type="number"
               label={t('storage.minFreeGib')}
-              value={minFreeGib}
-              onChange={(e) => setMinFreeGib(e.target.value)}
+              value={values.min_free_bytes}
+              onChange={(e) => edit('min_free_bytes', e.target.value)}
               slotProps={{ htmlInput: { min: 0, step: 0.5 } }}
               fullWidth
             />
@@ -124,8 +138,8 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
                 size="small"
                 type="number"
                 label={t('storage.minFreePercent')}
-                value={minFreePercent}
-                onChange={(e) => setMinFreePercent(e.target.value)}
+                value={values.min_free_percent}
+                onChange={(e) => edit('min_free_percent', e.target.value)}
                 slotProps={{ htmlInput: { min: 0, max: 95, step: 1 } }}
                 fullWidth
               />
@@ -138,7 +152,7 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
                 value={sliderFreePct}
                 onChange={(_, val) => {
                   const num = Array.isArray(val) ? (val[0] ?? 0) : val;
-                  setMinFreePercent(String(num));
+                  edit('min_free_percent', String(num));
                 }}
                 sx={{ mx: 0.5 }}
               />
@@ -147,8 +161,8 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
               size="small"
               type="number"
               label={t('storage.maxStorageGib')}
-              value={maxStorageGib}
-              onChange={(e) => setMaxStorageGib(e.target.value)}
+              value={values.max_storage_bytes}
+              onChange={(e) => edit('max_storage_bytes', e.target.value)}
               slotProps={{ htmlInput: { min: 0, step: 1 } }}
               fullWidth
             />
@@ -156,8 +170,8 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
               size="small"
               type="number"
               label={t('storage.defaultRetentionDays')}
-              value={retentionDays}
-              onChange={(e) => setRetentionDays(e.target.value)}
+              value={values.default_retention_days}
+              onChange={(e) => edit('default_retention_days', e.target.value)}
               slotProps={{ htmlInput: { min: 1, step: 1 } }}
               fullWidth
             />
@@ -165,8 +179,8 @@ export function StoragePolicyCard({ settings, onSaved, onError }: StoragePolicyC
               size="small"
               type="number"
               label={t('storage.eventSnapshotInterval')}
-              value={snapshotInterval}
-              onChange={(e) => setSnapshotInterval(e.target.value)}
+              value={values.event_snapshot_min_interval_sec}
+              onChange={(e) => edit('event_snapshot_min_interval_sec', e.target.value)}
               slotProps={{ htmlInput: { min: 0, step: 1 } }}
               fullWidth
             />

@@ -236,7 +236,7 @@ func newStoreCatalog(st *store.Store, backupMgr *backup.Manager, srvPtr *atomic.
 	})
 	catalog.SetOnStarted(func() {
 		if s := srvPtr.Load(); s != nil {
-			s.NotifyUpdate(api.TopicRecordings, api.TopicStorage, api.TopicOverview)
+			s.NotifyUpdate(api.TopicRecordings, api.TopicEvents, api.TopicStorage, api.TopicOverview)
 		}
 	})
 	return catalog

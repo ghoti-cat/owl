@@ -43,7 +43,8 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	return ev, nil
 }
 
-// CreateEvent inserts a camera event record.
+// CreateEvent links the active recording in the same transaction as the insert.
+// If the first keyframe arrives later, CreateRecordingSegment completes the link.
 func (s *Store) CreateEvent(ctx context.Context, ev Event) (Event, error) {
 	if strings.TrimSpace(ev.CameraID) == "" {
 		return Event{}, fmt.Errorf("%w: camera_id is required", ErrInvalid)
@@ -76,6 +77,15 @@ func (s *Store) CreateEvent(ctx context.Context, ev Event) (Event, error) {
 		cam, err := getCamera(ctx, tx, ev.CameraID)
 		if err != nil {
 			return err
+		}
+		if ev.RecordingID == "" {
+			err = tx.QueryRowContext(ctx, `SELECT COALESCE((
+				SELECT id FROM recordings WHERE camera_id = ? AND status = ?
+				ORDER BY started_at DESC LIMIT 1
+			), '')`, cam.ID, RecordingActive).Scan(&ev.RecordingID)
+			if err != nil {
+				return fmt.Errorf("find active recording for event: %w", err)
+			}
 		}
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO events (id, camera_id, type, source, summary, snapshot_path, recording_id, detections_json, occurred_at)
@@ -144,7 +154,7 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, er
 		args = append(args, toNanos(*f.From))
 	}
 	if f.To != nil && !f.To.IsZero() {
-		conds = append(conds, "e.occurred_at <= ?")
+		conds = append(conds, "e.occurred_at < ?")
 		args = append(args, toNanos(*f.To))
 	}
 

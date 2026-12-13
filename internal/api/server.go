@@ -30,7 +30,6 @@ import (
 const (
 	sessionCookieName         = "owl_session"
 	defaultStreamTokTTL       = 15 * time.Minute
-	eventHoldDuration         = 2 * time.Minute
 	eventSnapshotTimeout      = 5 * time.Second
 	maxEventSnapshotCacheSize = 1024
 	loginRateLimitCacheSize   = 2048

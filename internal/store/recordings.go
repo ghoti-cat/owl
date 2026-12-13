@@ -116,6 +116,15 @@ func (s *Store) CreateRecordingSegment(ctx context.Context, rec Recording) (Reco
 		if err != nil {
 			return fmt.Errorf("insert recording segment: %w", err)
 		}
+		if rec.Trigger == TriggerEvent && rec.Status == RecordingActive {
+			// Events can arrive before the first keyframe opens this segment.
+			_, err = tx.ExecContext(ctx, `UPDATE events SET recording_id = ?
+				WHERE camera_id = ? AND recording_id = '' AND occurred_at > ? AND occurred_at <= ?`,
+				rec.ID, rec.CameraID, toNanos(rec.StartedAt.Add(-EventRecordingHold)), toNanos(rec.StartedAt))
+			if err != nil {
+				return fmt.Errorf("link pending events: %w", err)
+			}
+		}
 		created, err = getRecording(ctx, tx, rec.ID)
 		return err
 	})
@@ -288,7 +297,8 @@ func (s *Store) GetRecording(ctx context.Context, id string) (Recording, error) 
 }
 
 // ListRecordings returns a paginated page of recordings matching f (newest first)
-// together with the total matching row count.
+// together with the total matching row count. A time filter selects segments
+// overlapping [From, To), counting an active segment only through the current time.
 func (s *Store) ListRecordings(ctx context.Context, f RecordingFilter) ([]Recording, int, error) {
 	var conds []string
 	var args []any
@@ -304,12 +314,17 @@ func (s *Store) ListRecordings(ctx context.Context, f RecordingFilter) ([]Record
 		conds = append(conds, "r.trigger = ?")
 		args = append(args, trigger)
 	}
-	if f.From != nil && !f.From.IsZero() {
-		conds = append(conds, "r.started_at >= ?")
-		args = append(args, toNanos(*f.From))
+	hasFrom := f.From != nil && !f.From.IsZero()
+	hasTo := f.To != nil && !f.To.IsZero()
+	if hasFrom && hasTo && !f.From.Before(*f.To) {
+		return []Recording{}, 0, nil
 	}
-	if f.To != nil && !f.To.IsZero() {
-		conds = append(conds, "r.started_at <= ?")
+	if hasFrom {
+		conds = append(conds, "COALESCE(r.ended_at, ?) > ?")
+		args = append(args, toNanos(s.now()), toNanos(*f.From))
+	}
+	if hasTo {
+		conds = append(conds, "r.started_at < ?")
 		args = append(args, toNanos(*f.To))
 	}
 
@@ -732,7 +747,7 @@ func (s *Store) SelectRecordingsForRetention(ctx context.Context, now time.Time,
 	})
 }
 
-// EvictRecordingWithEvents atomically removes a recording segment along with all
+// EvictRecordingWithEvents atomically removes a non-active recording segment along with all
 // associated events (linked by recording_id or falling within the segment's time
 // window for that camera), returning the recording, unique event snapshot paths
 // to unlink on disk, and the count of deleted events.
@@ -742,6 +757,9 @@ func (s *Store) EvictRecordingWithEvents(ctx context.Context, recordingID string
 		got, gErr := getRecording(ctx, tx, id)
 		if gErr != nil {
 			return gErr
+		}
+		if got.Status == RecordingActive {
+			return fmt.Errorf("%w: cannot delete a recording while it is active", ErrConflict)
 		}
 		rec = got
 

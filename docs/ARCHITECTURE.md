@@ -168,12 +168,12 @@ Opened with `modernc.org/sqlite` in WAL mode (`busy_timeout=5000`, `foreign_keys
 | `POST /api/v1/cameras/:id/control/ptz` | Admin | PTZ move, stop, or motor calibration (ONVIF / Tapo) |
 | `GET / POST /api/v1/cameras/:id/control/presets` | Viewer+ / Admin | List, goto, or save PTZ presets |
 | `POST /api/v1/cameras/:id/control/{privacy,led,night-vision,reboot}` | Admin | Tapo device controls (privacy pauses stream cleanly) |
-| `GET /api/v1/recordings` | Viewer+ | Paginated recording search by camera, time range, status |
+| `GET /api/v1/recordings` | Viewer+ | Paginated recording search by camera, status and overlap with the half-open interval `[from, to)` |
 | `GET /api/v1/recordings/:id` | Viewer+ | Fetches one recording segment's metadata |
 | `GET /api/v1/recordings/:id/stream` | Viewer+/Token | `http.ServeContent` Range-capable MP4 playback or attachment download |
-| `DELETE /api/v1/recordings/:id` | Admin | Deletes recording row and on-disk segment file |
+| `DELETE /api/v1/recordings/:id` | Admin | Deletes a finalized segment and its linked events. Active recordings return HTTP 409 |
 | `GET /api/v1/events` | Viewer+ | Paginated event search (`camera_id`, `type`, `source`, `label`, `has_snapshot`, `from`, `to`) |
-| `POST /api/v1/cameras/:id/events` | Admin/Relay | Triggers manual or webhook event (+ event recording hold) |
+| `POST /api/v1/cameras/:id/events` | Admin/Relay | Opens the event recording window before capturing the snapshot. The first keyframe can populate `recording_id` after the event response |
 | `GET /api/v1/events/:id/snapshot.jpg` | Viewer+/Token | Serves event snapshot JPEG |
 | `DELETE /api/v1/events/:id` | Admin | Deletes event and associated snapshot file |
 | `GET/POST/PATCH/DELETE /api/v1/users` | Admin | Local & OAuth2 user management with last-admin protection |

@@ -162,8 +162,7 @@ type recordEventParams struct {
 	CaptureSnapshot *bool
 }
 
-// recordCameraEvent captures a best-effort event snapshot, triggers event-mode
-// recording hold, links any active recording segment, and inserts the event in SQLite.
+// recordCameraEvent triggers event recording and stores the event with a best-effort snapshot.
 func (s *Server) recordCameraEvent(ctx context.Context, cam store.Camera, eventType, source, summary string, occurredAt time.Time) (store.Event, error) {
 	return s.recordCameraEventWithParams(ctx, cam, recordEventParams{
 		EventType:  eventType,
@@ -174,6 +173,11 @@ func (s *Server) recordCameraEvent(ctx context.Context, cam store.Camera, eventT
 }
 
 func (s *Server) recordCameraEventWithParams(ctx context.Context, cam store.Camera, p recordEventParams) (store.Event, error) {
+	// Start waiting for the next keyframe before any snapshot I/O.
+	if cam.Mode == store.ModeEvent && s.hub != nil {
+		s.hub.TriggerEventRecording(cam.ID, store.EventRecordingHold)
+	}
+
 	eventID := uuid.NewString()
 	var snapshotPath string
 	canProduceSnapshot := len(p.SnapshotBytes) > 0 || (s.hub != nil && strings.TrimSpace(s.cfg.Storage.SnapshotsDir) != "")
@@ -185,19 +189,6 @@ func (s *Server) recordCameraEventWithParams(ctx context.Context, cam store.Came
 		}
 	}
 
-	if cam.Mode == store.ModeEvent && s.hub != nil {
-		s.hub.TriggerEventRecording(cam.ID, eventHoldDuration)
-	}
-
-	var recordingID string
-	if recs, _, err := s.store.ListRecordings(ctx, store.RecordingFilter{
-		CameraID: cam.ID,
-		Status:   store.RecordingActive,
-		Limit:    1,
-	}); err == nil && len(recs) > 0 {
-		recordingID = recs[0].ID
-	}
-
 	ev, err := s.store.CreateEvent(ctx, store.Event{
 		ID:           eventID,
 		CameraID:     cam.ID,
@@ -205,7 +196,6 @@ func (s *Server) recordCameraEventWithParams(ctx context.Context, cam store.Came
 		Source:       p.Source,
 		Summary:      p.Summary,
 		SnapshotPath: snapshotPath,
-		RecordingID:  recordingID,
 		Detections:   p.Detections,
 		OccurredAt:   p.OccurredAt,
 	})

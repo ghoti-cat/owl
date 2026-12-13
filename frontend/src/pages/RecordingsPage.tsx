@@ -88,7 +88,7 @@ function findSegmentCoveringMs(
       ? targetMs >= startMs && targetMs < endMs
       : targetMs >= startMs && targetMs <= endMs;
     if (inRange) {
-      return { segment: seg, seekSec: Math.max(0, Math.floor((targetMs - startMs) / 1000)) };
+      return { segment: seg, seekSec: (targetMs - startMs) / 1000 };
     }
   }
   return null;
@@ -99,17 +99,16 @@ function pickInitialPlayheadMs(
   pendingAtIso: string,
   pendingRecId: string,
 ): number | null {
-  if (pendingAtIso) {
-    const parsed = Date.parse(pendingAtIso);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
+  const at = Date.parse(pendingAtIso);
   if (pendingRecId) {
     const found = recordings.find((r) => r.id === pendingRecId && r.status !== 'corrupted');
     if (found) {
-      const parsed = Date.parse(found.started_at);
-      if (!Number.isNaN(parsed)) return parsed;
+      // The triggering event can precede the first recorded keyframe.
+      const start = Date.parse(found.started_at);
+      if (Number.isFinite(start)) return Number.isFinite(at) ? Math.max(at, start) : start;
     }
   }
+  if (Number.isFinite(at)) return at;
   const playable = recordings.filter((r) => r.status !== 'corrupted');
   const latest = playable[playable.length - 1];
   if (!latest) return null;
@@ -184,6 +183,7 @@ function SegmentActions({
           color="error"
           variant="outlined"
           startIcon={<DeleteOutlineIcon fontSize="small" />}
+          disabled={segment.status === 'recording'}
           sx={btnSx}
           onClick={() => onDelete(segment)}
         >
@@ -420,6 +420,23 @@ function RecordingSegmentCards({
   );
 }
 
+async function fetchAllPages<T extends { id: string }>(
+  fetchPage: (offset: number) => Promise<{ items: T[]; total: number }>,
+): Promise<T[]> {
+  // New rows can shift an item onto the next page while a day is loading.
+  const rows = new Map<string, T>();
+  let offset = 0;
+  let total: number;
+  do {
+    const page = await fetchPage(offset);
+    if (page.items.length === 0) break;
+    for (const item of page.items) rows.set(item.id, item);
+    offset += page.items.length;
+    total = page.total;
+  } while (offset < total);
+  return [...rows.values()];
+}
+
 async function fetchDayRecordingsForCameras(
   cameraIds: string[],
   from: string,
@@ -432,14 +449,19 @@ async function fetchDayRecordingsForCameras(
 }> {
   const results = await Promise.all(
     cameraIds.map(async (cid) => {
-      const [recRes, evtRes] = await Promise.all([
-        api.listRecordings({ camera_id: cid, from, to, limit: 200 }, signal),
-        api.listEvents({ camera_id: cid, from, to, limit: 200 }, signal),
+      const query = { camera_id: cid, from, to, limit: 200 };
+      const [recordings, events] = await Promise.all([
+        fetchAllPages(async (offset) => {
+          const { recordings, total } = await api.listRecordings({ ...query, offset }, signal);
+          return { items: recordings, total };
+        }),
+        fetchAllPages(async (offset) => {
+          const { events, total } = await api.listEvents({ ...query, offset }, signal);
+          return { items: events, total };
+        }),
       ]);
-      const sorted = [...recRes.recordings].sort(
-        (a, b) => Date.parse(a.started_at) - Date.parse(b.started_at),
-      );
-      return { cid, recordings: sorted, events: evtRes.events };
+      recordings.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+      return { cid, recordings, events };
     }),
   );
 
@@ -599,6 +621,7 @@ export function RecordingsPage() {
   const effectiveSyncMode: RecordingSyncMode = selectedCameraIds.length > 1 ? 'multi' : syncMode;
 
   const { from, to, startMs } = useMemo(() => dayRangeIso(dateStr), [dateStr]);
+  const endMs = Date.parse(to);
 
   const loadDay = useCallback(
     async (signal?: AbortSignal, options?: { silent?: boolean }) => {
@@ -623,13 +646,19 @@ export function RecordingsPage() {
         pendingRecIdRef.current = '';
 
         setPlayheadMs((prev) => {
-          if (nextAt || nextRecId) {
-            return pickInitialPlayheadMs(fetched.merged, nextAt, nextRecId);
-          }
-          if (prev !== null && prev >= startMs && prev <= startMs + 24 * 60 * 60 * 1000) {
+          // A live event may acquire its recording link on a later refresh.
+          const at = nextAt || (prev === Date.parse(paramAt) ? paramAt : '');
+          if (!at && !nextRecId && prev !== null && prev >= startMs && prev < endMs) {
             return prev;
           }
-          return pickInitialPlayheadMs(fetched.merged, '', '');
+          const linked =
+            at && fetched.eventsByCam[paramCameraId]?.find((e) => e.occurred_at === at);
+          const initial = pickInitialPlayheadMs(
+            fetched.merged,
+            at,
+            nextRecId || (linked && linked.recording_id) || '',
+          );
+          return initial === null ? null : Math.max(startMs, Math.min(initial, endMs - 1));
         });
         if (!silent) {
           setSeekNonce((n) => n + 1);
@@ -645,7 +674,7 @@ export function RecordingsPage() {
         }
       }
     },
-    [selectedCameraIds, from, to, startMs],
+    [selectedCameraIds, from, to, startMs, endMs, paramCameraId, paramAt],
   );
 
   const triggerSilentRefresh = useCallback(() => {
@@ -772,7 +801,8 @@ export function RecordingsPage() {
 
   const handleSeekTimestamp = (tsMs: number, seg?: RecordingSegment) => {
     if (seg && seg.status === 'corrupted') return;
-    setPlayheadMs(tsMs);
+    const firstFrame = seg ? Date.parse(seg.started_at) : startMs;
+    setPlayheadMs(Math.max(startMs, firstFrame, Math.min(tsMs, endMs - 1)));
     setSeekNonce((n) => n + 1);
   };
 

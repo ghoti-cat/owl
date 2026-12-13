@@ -68,6 +68,9 @@ const (
 	TriggerEvent      = "event"
 )
 
+// EventRecordingHold is the recording window opened or extended by each event.
+const EventRecordingHold = 2 * time.Minute
+
 // Recording lifecycle statuses.
 const (
 	RecordingActive    = "recording"
