@@ -399,12 +399,6 @@ export interface CameraProbeResult {
   warnings?: string[];
 }
 
-export interface StreamCodecsResponse {
-  mime_codec: string;
-  video_codec: string;
-  audio_codec: string;
-}
-
 export interface CameraPreset {
   id: string;
   name: string;

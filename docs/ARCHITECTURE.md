@@ -12,7 +12,7 @@ Owl adopts the operational capabilities that make Shinobi practical for home and
 - **Camera Operating Modes**: `disabled`, `watch_only` (on-demand pull when viewers connect), `continuous` (24/7 segmented recording), and `event` (event-triggered recording with hold window).
 - **Main + Sub Dual-Stream Architecture**: Record full-resolution main streams while allowing the Live Wall and remote viewers to toggle smoothly between `main` and low-bandwidth `sub` variants.
 - **Low-Latency Streaming & Relay**:
-  - HTTP chunked Fragmented MP4 (`fMP4`) for native browser Media Source Extensions (MSE) live playback with sub-2-second latency.
+  - Each live tile receives binary fragmented MP4 (`fMP4`) over a same-origin WebSocket and feeds Media Source Extensions (MSE). This leaves the browser's HTTP/1.1 request pool available for API calls and SSE. The same URL accepts regular HTTP GETs for external players.
   - Built-in RTSP 1.0 relay server (`rtsp://<host>:8554/<slug>/<main|sub>`) fanning out upstream RTP packets to N downstream clients over a single camera connection.
   - Coalesced, short-TTL cached JPEG snapshot relay (`GET /api/v1/cameras/:id/snapshot.jpg`).
 - **Camera Control Protocols**: Pure-Go ONVIF Profile S/T (WS-Discovery, device/stream probing, PTZ continuous/relative move, presets, PullPoint motion events) and TP-Link Tapo local HTTPS encrypted control (`securePassthrough` + legacy fallback for motor control, presets, privacy mode, LED, night vision, and reboot).
@@ -163,7 +163,7 @@ Opened with `modernc.org/sqlite` in WAL mode (`busy_timeout=5000`, `foreign_keys
 | `POST /api/v1/cameras/discover` | Admin | Runs LAN ONVIF WS-Discovery probe |
 | `POST /api/v1/cameras/probe` | Admin | Probes ONVIF/Tapo device info, profiles, stream & snapshot URIs |
 | `GET /api/v1/cameras/:id/streams/:variant/codecs` | Viewer+/Relay | Returns RFC 6381 MIME codec string and video/audio codecs |
-| `GET /api/v1/cameras/:id/streams/:variant/live.mp4` | Viewer+/Relay/Token | Streams low-latency chunked fMP4 for browser MSE |
+| `GET /api/v1/cameras/:id/streams/:variant/live.mp4` | Viewer+/Relay/Token | WebSocket upgrade sends the RFC 6381 codec list as one text message, then the fMP4 initialization segment and media fragments as binary messages. Regular GET streams chunked MP4 |
 | `GET /api/v1/cameras/:id/snapshot.jpg` | Viewer+/Relay/Token | Returns cached or freshly fetched camera JPEG snapshot |
 | `POST /api/v1/cameras/:id/control/ptz` | Admin | PTZ move, stop, or motor calibration (ONVIF / Tapo) |
 | `GET / POST /api/v1/cameras/:id/control/presets` | Viewer+ / Admin | List, goto, or save PTZ presets |

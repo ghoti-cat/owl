@@ -41,8 +41,11 @@ type gopAudioFrag struct {
 }
 
 type liveSubscriber struct {
-	ch   chan []byte
-	done chan struct{}
+	ch              chan []byte
+	done            chan struct{}
+	mimeCodec       string
+	waitForKeyframe bool
+	overflowed      atomic.Bool
 }
 
 type telemetrySample struct {
@@ -115,6 +118,7 @@ type streamPipeline struct {
 	initSeg              []byte
 	initDirty            bool
 	initHasAudio         bool
+	latestKeyframe       []byte
 	latestGOP            [][]byte
 	readyCh              chan struct{}
 	readyClosed          bool
@@ -324,6 +328,7 @@ func (p *streamPipeline) stopLocked(onlyIfIdle bool) {
 	p.initSeg = nil
 	p.initDirty = false
 	p.initHasAudio = false
+	p.latestKeyframe = nil
 	p.latestGOP = nil
 	p.hasDTS = false
 	p.dts90k = 0
@@ -422,12 +427,22 @@ func (p *streamPipeline) streamLiveFMP4(ctx context.Context, parentCtx context.C
 	sub, initSeg, burst := p.promotePendingToSubscriber()
 	defer p.removeSubscriber(sub)
 
+	// WebSocket clients need the codec string from the same generation as
+	// the init segment. Plain HTTP writers still receive only MP4 bytes.
+	if cw, ok := w.(interface{ WriteCodecs(string) error }); ok {
+		if err := cw.WriteCodecs(sub.mimeCodec); err != nil {
+			return err
+		}
+	}
 	if len(initSeg) > 0 {
 		if _, err := w.Write(initSeg); err != nil {
 			return err
 		}
 	}
 	for _, frag := range burst {
+		if sub.overflowed.Load() {
+			return nil
+		}
 		if _, err := w.Write(frag); err != nil {
 			return err
 		}
@@ -441,8 +456,14 @@ func (p *streamPipeline) streamLiveFMP4(ctx context.Context, parentCtx context.C
 		case <-ctx.Done():
 			return nil
 		case <-sub.done:
+			if sub.overflowed.Load() {
+				return nil
+			}
 			return drainSubscriberFragments(sub, w, flush)
 		case frag := <-sub.ch:
+			if sub.overflowed.Load() {
+				return nil
+			}
 			if _, err := w.Write(frag); err != nil {
 				return err
 			}
@@ -501,6 +522,8 @@ func (p *streamPipeline) promotePendingToSubscriber() (*liveSubscriber, []byte, 
 		p.idleTimer.Stop()
 		p.idleTimer = nil
 	}
+	sub.mimeCodec = p.mimeCodec
+	sub.waitForKeyframe = len(p.latestGOP) == 0
 	p.subscribers[sub] = struct{}{}
 	p.activeViewers = len(p.subscribers)
 	initCopy := bytes.Clone(p.initSeg)
@@ -559,12 +582,12 @@ func (p *streamPipeline) touchIdleTimer() {
 func (p *streamPipeline) keyframeMP4() []byte {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if len(p.initSeg) == 0 || len(p.latestGOP) == 0 {
+	if len(p.initSeg) == 0 || len(p.latestKeyframe) == 0 {
 		return nil
 	}
-	out := make([]byte, 0, len(p.initSeg)+len(p.latestGOP[0]))
+	out := make([]byte, 0, len(p.initSeg)+len(p.latestKeyframe))
 	out = append(out, p.initSeg...)
-	out = append(out, p.latestGOP[0]...)
+	out = append(out, p.latestKeyframe...)
 	return out
 }
 
@@ -788,37 +811,25 @@ func (p *streamPipeline) recordSourceCodecs(sdp *rtsp.SDP) {
 
 func (p *streamPipeline) beginSession() {
 	p.mu.Lock()
-	videoFrag := p.flushPendingLiveVideoLocked()
-	audioFrag := p.flushPendingAudioLocked()
-	p.pendingKeyframeAudio = p.pendingKeyframeAudio[:0]
+	p.flushPendingLiveLocked()
 	p.hasSessionPTS = false
 	p.prevSessionPTS = 0
 	p.videoDebt90k = 0
 	p.hasAudioSessPTS = false
 	p.prevAudioSessPTS = 0
 	p.mu.Unlock()
-
-	if len(videoFrag) > 0 {
-		p.broadcastFragment(videoFrag)
-	}
-	if len(audioFrag) > 0 {
-		p.broadcastFragment(audioFrag)
-	}
 }
 
 func (p *streamPipeline) flushPendingLive() []byte {
 	p.mu.Lock()
-	videoFrag := p.flushPendingLiveVideoLocked()
-	audioFrag := p.flushPendingAudioLocked()
-	p.pendingKeyframeAudio = p.pendingKeyframeAudio[:0]
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	return p.flushPendingLiveLocked()
+}
 
-	if len(videoFrag) > 0 {
-		p.broadcastFragment(videoFrag)
-	}
-	if len(audioFrag) > 0 {
-		p.broadcastFragment(audioFrag)
-	}
+func (p *streamPipeline) flushPendingLiveLocked() []byte {
+	videoFrag := p.flushPendingLiveVideoLocked()
+	p.flushPendingAudioLocked()
+	p.pendingKeyframeAudio = p.pendingKeyframeAudio[:0]
 	return videoFrag
 }
 
@@ -835,7 +846,7 @@ func (p *streamPipeline) flushPendingLiveVideoLocked() []byte {
 	if err != nil {
 		return nil
 	}
-	p.appendGOPFragmentLocked(frag, emitted.IsKeyframe, emitted.PTS90k)
+	p.publishLiveFragmentLocked(frag, emitted.IsKeyframe, emitted.PTS90k)
 	return frag
 }
 
@@ -1203,16 +1214,9 @@ func (p *streamPipeline) handleAccessUnit(ctx context.Context, au rtsp.AccessUni
 	}
 	p.lastVideoFrameNano.Store(time.Now().UnixNano())
 
-	initSeg, sample, meta, liveFrags, metaChanged, ok := p.processAccessUnit(au)
+	initSeg, sample, meta, _, metaChanged, ok := p.processAccessUnit(au)
 	if !ok {
 		return
-	}
-
-	// Fan out finalized live fMP4 fragments (1-frame lookahead video + any trailing audio) to MSE viewers.
-	for _, frag := range liveFrags {
-		if len(frag) > 0 {
-			p.broadcastFragment(frag)
-		}
 	}
 
 	// Record if eligible (main stream in continuous or active event window).
@@ -1244,12 +1248,9 @@ func (p *streamPipeline) handleAudioUnit(_ context.Context, au rtsp.AACAccessUni
 		return
 	}
 
-	sample, frag, ok := p.processAudioUnit(au)
+	sample, _, ok := p.processAudioUnit(au)
 	if !ok {
 		return
-	}
-	if len(frag) > 0 {
-		p.broadcastFragment(frag)
 	}
 	if p.recorder != nil && p.recordCheck != nil {
 		if _, shouldRec := p.recordCheck(); shouldRec {
@@ -1283,14 +1284,8 @@ func (p *streamPipeline) processAccessUnit(au rtsp.AccessUnit) (
 	// Flush p.pendingLiveVideo (the final old-resolution / old-config frame) BEFORE
 	// ensureInitSegmentLocked overwrites p.initSeg and disconnects active MSE subscribers.
 	if willRebuild && len(p.initSeg) > 0 {
-		if oldFrag, _ := p.emitPendingLiveVideoLocked(dts90k); len(oldFrag) > 0 {
-			p.broadcastFragmentLocked(oldFrag)
-		}
-		if len(p.pendingAudio) > 0 {
-			if oldAudio := p.flushPendingAudioLocked(); len(oldAudio) > 0 {
-				p.broadcastFragmentLocked(oldAudio)
-			}
-		}
+		p.emitPendingLiveVideoLocked(dts90k)
+		p.flushPendingAudioLocked()
 	}
 
 	initOK, initChanged := p.ensureInitSegmentLocked(au)
@@ -1359,7 +1354,7 @@ func (p *streamPipeline) emitPendingLiveVideoLocked(nextDTS90k uint64) (fragByte
 	if err != nil {
 		return nil, false
 	}
-	becameReady = p.appendGOPFragmentLocked(fragBytes, emitted.IsKeyframe, emitted.PTS90k)
+	becameReady = p.publishLiveFragmentLocked(fragBytes, emitted.IsKeyframe, emitted.PTS90k)
 	return fragBytes, becameReady
 }
 
@@ -1436,13 +1431,15 @@ func (p *streamPipeline) flushPendingAudioLocked() []byte {
 	if p.pendingLiveVideo != nil && p.pendingLiveVideo.IsKeyframe {
 		if len(p.pendingKeyframeAudio) < maxGOPBufferFragments {
 			p.pendingKeyframeAudio = append(p.pendingKeyframeAudio, item)
+		} else {
+			p.pendingKeyframeAudio[maxGOPBufferFragments-1] = item
 		}
-		return frag
+	} else {
+		p.lastAudioFrag = item
 	}
-	p.lastAudioFrag = item
-	if len(p.latestGOP) > 0 && len(p.latestGOP) < maxGOPBufferFragments {
-		p.latestGOP = append(p.latestGOP, frag)
-	}
+	// A viewer joining before the pending IDR is emitted still needs this audio
+	// in the current GOP. Existing viewers receive it only once, here.
+	p.publishLiveFragmentLocked(frag, false, 0)
 	return frag
 }
 
@@ -1568,6 +1565,7 @@ func (p *streamPipeline) ensureInitSegmentLocked(au rtsp.AccessUnit) (ok bool, c
 		clear(p.subscribers)
 		p.activeViewers = 0
 		p.pendingLiveVideo = nil
+		p.latestKeyframe = nil
 		p.latestGOP = nil
 		p.pendingKeyframeAudio = p.pendingKeyframeAudio[:0]
 		p.lastAudioFrag = gopAudioFrag{}
@@ -1702,33 +1700,36 @@ func (p *streamPipeline) advanceDTSLocked(sessionPTS uint64) uint64 {
 	return p.dts90k
 }
 
-func (p *streamPipeline) appendGOPFragmentLocked(frag []byte, isKeyframe bool, start90k uint64) (becameReady bool) {
-	switch {
-	case isKeyframe:
+// Update the burst and publish under the same lock as subscriber promotion.
+// A joining viewer gets each fragment from either the burst or its queue.
+func (p *streamPipeline) publishLiveFragmentLocked(frag []byte, isKeyframe bool, start90k uint64) (becameReady bool) {
+	if isKeyframe {
+		p.latestKeyframe = frag
 		p.latestGOP = append(p.latestGOP[:0], frag)
 		// Retain the most recent pre-keyframe audio fragment covering/near keyframe.PTS90k
 		// when pendingKeyframeAudio does not already start at or before the IDR timestamp.
 		needLastAudio := len(p.lastAudioFrag.data) > 0 &&
 			p.lastAudioFrag.end90k+fmp4.VideoTimescale >= start90k &&
 			(len(p.pendingKeyframeAudio) == 0 || p.pendingKeyframeAudio[0].start90k > start90k)
-		if needLastAudio && len(p.latestGOP) < maxGOPBufferFragments {
+		if needLastAudio {
 			p.latestGOP = append(p.latestGOP, p.lastAudioFrag.data)
 		}
 		for _, aFrag := range p.pendingKeyframeAudio {
-			if len(p.latestGOP) >= maxGOPBufferFragments {
-				break
-			}
 			p.latestGOP = append(p.latestGOP, aFrag.data)
 		}
 		if len(p.pendingKeyframeAudio) > 0 {
 			p.lastAudioFrag = p.pendingKeyframeAudio[len(p.pendingKeyframeAudio)-1]
 		}
 		p.pendingKeyframeAudio = p.pendingKeyframeAudio[:0]
-	case len(p.latestGOP) >= maxGOPBufferFragments:
-		p.latestGOP = append(p.latestGOP[:0], frag)
-	case len(p.latestGOP) > 0:
+	} else if len(p.latestGOP) > 0 {
 		p.latestGOP = append(p.latestGOP, frag)
 	}
+	// A partial GOP cannot seed a decoder. Keep the IDR for snapshots and
+	// continue publishing to viewers that already received the entire GOP.
+	if len(p.latestGOP) > maxGOPBufferFragments {
+		p.latestGOP = nil
+	}
+	p.broadcastFragmentLocked(frag)
 	if !p.readyClosed && len(p.initSeg) > 0 && len(p.latestGOP) > 0 {
 		p.readyClosed = true
 		close(p.readyCh)
@@ -1752,18 +1753,24 @@ func (p *streamPipeline) recordTelemetryLocked(byteLen int) {
 	}
 }
 
-func (p *streamPipeline) broadcastFragment(frag []byte) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	p.broadcastFragmentLocked(frag)
-}
-
 func (p *streamPipeline) broadcastFragmentLocked(frag []byte) {
 	for sub := range p.subscribers {
-		select {
-		case sub.ch <- frag:
-		default:
-			// Slow MSE viewer: drop fragment rather than blocking ingest.
+		frags := [][]byte{frag}
+		if sub.waitForKeyframe {
+			frags = p.latestGOP
+			sub.waitForKeyframe = len(frags) == 0
+		}
+		// The publisher is serialized by p.mu. Consumers can only free space.
+		if len(frags) > cap(sub.ch)-len(sub.ch) {
+			// Reconnect from a complete GOP instead of silently dropping fragments.
+			sub.overflowed.Store(true)
+			close(sub.done)
+			delete(p.subscribers, sub)
+			p.activeViewers = len(p.subscribers)
+			continue
+		}
+		for _, f := range frags {
+			sub.ch <- f
 		}
 	}
 }

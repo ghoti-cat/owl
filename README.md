@@ -14,7 +14,7 @@ Owl is a self-hosted NVR designed for Linux and macOS. It replaces fragile multi
 
 ## Key Features
 
-- **Hybrid Pure-Go Ingest + Hardware-Accelerated Transcoding** — Connects once per camera stream over RTSP (TCP interleaved or UDP) in pure Go for zero-overhead `copy` passthrough, or delegates per-camera transcoding (e.g. HEVC -> H.264, scaling, G.711 -> AAC) to hardware-accelerated FFmpeg (`vaapi`, `videotoolbox`, `nvenc`, `qsv`, or software fallback) feeding the live HTTP fMP4/MSE wall, built-in RTSP relay (`:8554`), and segment recorder.
+- **Hybrid Pure-Go Ingest + Hardware-Accelerated Transcoding** — Connects once per camera stream over RTSP (TCP interleaved or UDP) in pure Go for zero-overhead `copy` passthrough, or delegates per-camera transcoding (e.g. HEVC -> H.264, scaling, G.711 -> AAC) to hardware-accelerated FFmpeg (`vaapi`, `videotoolbox`, `nvenc`, `qsv`, or software fallback) feeding the live WebSocket fMP4/MSE wall, built-in RTSP relay (`:8554`), and segment recorder.
 - **Crash-Safe 15-Minute fMP4 Recording** — Records directly to ISO BMFF Fragmented MP4 segments rotated cleanly on IDR keyframes. Graceful shutdown immediately flushes and finalizes active segments; startup recovery inspects interrupted segments automatically.
 - **Camera Modes & Dual Streams** — Configure each camera as `disabled`, `watch_only`, `continuous`, or `event` with `main` + `sub` stream switching, `ffprobe` stream inspection, and on-demand wakeups.
 - **ONVIF, Tapo Smart Events & Motion-Gated YOLO AI Detection** — Discover cameras via ONVIF WS-Discovery, control PTZ/presets and Tapo privacy/LED/IR/reboot, subscribe to multi-topic ONVIF PullPoint & Tapo smart events (`motion`, `person`, `pet`, `vehicle`, `tamper`), and optionally enable Frigate-style motion-gated YOLO object detection (OpenVINO iGPU/CPU or ONNX Runtime) with bounding-box annotated snapshots.
@@ -35,6 +35,8 @@ make build
 ```
 
 Open `http://127.0.0.1:8081` and sign in with username `admin` and password `owl-dev-password` (or API key `owl_dev_admin_key`). You can add a camera with stream URL `mock://synthetic` to test live MSE playback, snapshots, RTSP relay, and recording with no physical camera hardware.
+
+The live wall opens one WebSocket per visible stream on the same port as the web console. When using a reverse proxy, forward WebSocket upgrades on `/api/` and preserve the original `Host` header including any port. HTTPS pages use `wss://` automatically. Existing `live.mp4` links still work over HTTP.
 
 ### 2. Native Linux / macOS Deployment
 

@@ -137,7 +137,7 @@ func requestCloner(req *http.Request) (func() (*http.Request, error), error) {
 				return nil, err
 			}
 		}
-		getBody = func() (io.ReadCloser, error) { //nolint:unparam // signature required by http.Request.GetBody
+		getBody = func() (io.ReadCloser, error) {
 			if len(payload) == 0 {
 				return http.NoBody, nil
 			}

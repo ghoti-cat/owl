@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/ghoti-cat/owl/internal/detector"
@@ -112,6 +113,25 @@ func (s *Server) handleLiveStream(w http.ResponseWriter, r *http.Request) error 
 	defer cancel()
 	stopWatch := context.AfterFunc(s.streamCtx, cancel)
 	defer stopWatch()
+
+	if websocket.IsWebSocketUpgrade(r) {
+		if cam.Mode == store.ModeDisabled {
+			return media.ErrCameraDisabled
+		}
+		if s.isPrivacyActive(cam.ID) {
+			return media.ErrCameraPrivacy
+		}
+		if cam.MainStreamURL == "" && (variant != "sub" || cam.SubStreamURL == "") {
+			return media.ErrStreamUnavailable
+		}
+		upgrader := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			s.streamLiveWebSocket(ctx, conn, cam.ID, variant)
+		}
+		// Upgrade owns the HTTP response, including handshake errors.
+		return nil
+	}
 
 	lw := &liveStreamWriter{w: w}
 	rc := http.NewResponseController(w)

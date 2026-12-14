@@ -5,7 +5,7 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import VideocamOffOutlinedIcon from '@mui/icons-material/VideocamOffOutlined';
-import { api, buildLiveStreamUrl, buildSnapshotUrl } from '../api/client';
+import { buildLiveSocketUrl, buildSnapshotUrl } from '../api/client';
 import type { StreamVariant } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
@@ -32,6 +32,7 @@ const CATCHUP_EXIT_LATENCY_SEC = 1.1;
 const CATCHUP_PLAYBACK_RATE = 1.05;
 const RANGE_EPSILON_SEC = 0.05;
 const BUFFER_KEEP_SEC = 12;
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 const BUFFER_TRIM_DELTA_SEC = 8;
 const SNAPSHOT_POLL_MS = 2000;
 const MSE_RETRY_MS = 8000;
@@ -63,7 +64,7 @@ interface MseSessionHandle {
 
 interface AttachMseOptions {
   url: string;
-  mimeCodec: string;
+  onUnsupportedCodec: () => void;
   mseCtor: typeof MediaSource;
   video: HTMLVideoElement;
   signal: AbortSignal;
@@ -215,6 +216,18 @@ function applyPlayoutControl(video: HTMLVideoElement, state: PlayoutState): void
   let liveLatency = bufferedWindow.latestEnd - video.currentTime;
   const now = Date.now();
 
+  // After a gap, a paused player cannot advance to the next playable range.
+  if (
+    state.waitingForCushion &&
+    cushion < MIN_PLAYOUT_CUSHION_SEC &&
+    bufferedWindow.latestStart > bufferedWindow.end &&
+    bufferedWindow.latestEnd - bufferedWindow.latestStart >= MIN_PLAYOUT_CUSHION_SEC
+  ) {
+    video.currentTime = bufferedWindow.latestStart;
+    cushion = bufferedWindow.latestEnd - video.currentTime;
+    liveLatency = cushion;
+  }
+
   if (liveLatency > HARD_SEEK_LATENCY_SEC) {
     if (now - state.lastHardSeekAt >= HARD_SEEK_COOLDOWN_MS) {
       video.currentTime = Math.max(
@@ -308,63 +321,62 @@ function evaluateWatchdog(
   return now - watchdog.stuckSince > FROZEN_DECODER_MS;
 }
 
-async function fetchStreamResponse(
-  url: string,
-  signal: AbortSignal,
-  refreshUrl: () => Promise<string | null>,
-): Promise<Response | null> {
-  let response = await fetch(url, { credentials: 'same-origin', signal });
-  if (response.status === 401 && !signal.aborted) {
-    const refreshedUrl = await refreshUrl();
-    if (!refreshedUrl || signal.aborted) return null;
-    response = await fetch(refreshedUrl, { credentials: 'same-origin', signal });
-  }
-  if (!response.ok || !response.body) return null;
-  return response;
-}
+type ChunkHandler = (chunk: Uint8Array) => void;
 
-async function readStreamChunks(
-  url: string,
-  signal: AbortSignal,
-  refreshUrl: () => Promise<string | null>,
-  onChunk: (chunk: Uint8Array) => void,
-  onFailure: () => void,
-): Promise<void> {
-  try {
-    const response = await fetchStreamResponse(url, signal, refreshUrl);
-    if (!response?.body) {
-      if (!signal.aborted) onFailure();
+function connectLiveSocket(
+  { url, signal, refreshUrl, onFailure }: AttachMseOptions,
+  onCodecs: (codecs: string) => ChunkHandler | undefined,
+): void {
+  const connect = (address: string, canRefresh: boolean) => {
+    if (signal.aborted) return;
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(address);
+    } catch {
+      onFailure();
       return;
     }
-    const reader = response.body.getReader();
-    const onAbort = () => {
-      reader.cancel().catch(() => undefined);
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      while (!signal.aborted) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          onChunk(value);
-        }
+    socket.binaryType = 'arraybuffer';
+    const close = () => socket.close();
+    signal.addEventListener('abort', close, { once: true });
+    let opened = false;
+    let onChunk: ChunkHandler | undefined;
+    socket.addEventListener('open', () => {
+      opened = true;
+    });
+    socket.addEventListener('message', ({ data }: MessageEvent<unknown>) => {
+      if (signal.aborted) return;
+      // The first message describes the following binary fMP4 stream.
+      if (!onChunk && typeof data === 'string' && data.trim()) {
+        onChunk = onCodecs(data.trim());
+        return;
       }
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
-    if (!signal.aborted) {
+      if (!onChunk || !(data instanceof ArrayBuffer)) {
+        onFailure();
+        return;
+      }
+      if (data.byteLength) onChunk(new Uint8Array(data));
+    });
+    socket.addEventListener('close', () => {
+      signal.removeEventListener('abort', close);
+      if (signal.aborted) return;
+      // Browsers hide the HTTP status of a rejected WebSocket handshake.
+      if (!opened && canRefresh) {
+        refreshUrl().then((fresh) => {
+          if (signal.aborted) return;
+          if (fresh) connect(fresh, false);
+          else onFailure();
+        });
+        return;
+      }
       onFailure();
-    }
-  } catch {
-    if (!signal.aborted) {
-      onFailure();
-    }
-  }
+    });
+  };
+  connect(url, true);
 }
 
 function attachMseStream(options: AttachMseOptions): MseSessionHandle {
-  const { url, mimeCodec, mseCtor, video, signal, refreshUrl, onFailure, onWatchdogReconnect } =
-    options;
+  const { mseCtor, video, signal, onUnsupportedCodec, onFailure, onWatchdogReconnect } = options;
   const mediaSource = new mseCtor();
   const objectUrl = URL.createObjectURL(mediaSource);
   const playoutState: PlayoutState = {
@@ -447,79 +459,92 @@ function attachMseStream(options: AttachMseOptions): MseSessionHandle {
     watchdog.stuckSince = playoutState.waitingForCushion ? null : Date.now();
   };
 
-  mediaSource.addEventListener(
-    'sourceopen',
-    () => {
+  const initBuffer = (codecs: string): ChunkHandler | undefined => {
+    const mimeCodec = `video/mp4; codecs="${codecs}"`;
+    let sourceBuffer: SourceBuffer;
+    try {
+      if (!mseCtor.isTypeSupported(mimeCodec)) {
+        onUnsupportedCodec();
+        return;
+      }
+      sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
+    } catch {
+      onFailure();
+      return;
+    }
+
+    const queue: Uint8Array[] = [];
+    let queuedBytes = 0;
+    let quotaRetries = 0;
+    let snapLiveOnUpdateEnd = false;
+
+    const onSourceBufferError = () => {
       if (signal.aborted || cleaned) return;
-      let sourceBuffer: SourceBuffer;
+      onFailure();
+    };
+
+    const flushQueue = () => {
+      if (signal.aborted || cleaned || sourceBuffer.updating) return;
+      if (snapLiveOnUpdateEnd) {
+        snapLiveOnUpdateEnd = false;
+        snapToLiveEdge(video, playoutState);
+      }
+      const wasWaiting = playoutState.waitingForCushion;
+      const trimmed = tryTrimAndCatchUp(video, sourceBuffer, false, playoutState);
+      if (wasWaiting && !playoutState.waitingForCushion) {
+        watchdog.lastVideoTime = video.currentTime;
+        watchdog.stuckSince = Date.now();
+      }
+      if (trimmed) return;
+      const batch = drainQueue(queue);
+      if (!batch) return;
+      queuedBytes = 0;
       try {
-        sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
-      } catch {
+        sourceBuffer.appendBuffer(batch as BufferSource);
+        quotaRetries = 0;
+      } catch (err: unknown) {
+        if (isQuotaExceededError(err) && quotaRetries < 3) {
+          quotaRetries += 1;
+          // Retain the complete fragment (including init/keyframe) across eviction.
+          queue.push(batch);
+          queuedBytes = batch.byteLength;
+          snapLiveOnUpdateEnd = true;
+          if (!tryTrimAndCatchUp(video, sourceBuffer, true, playoutState)) {
+            onFailure();
+          }
+          return;
+        }
+        onFailure();
+      }
+    };
+
+    sourceBuffer.addEventListener('updateend', flushQueue);
+    sourceBuffer.addEventListener('error', onSourceBufferError);
+    removeSourceBufferListeners = () => {
+      if (typeof sourceBuffer.removeEventListener === 'function') {
+        sourceBuffer.removeEventListener('updateend', flushQueue);
+        sourceBuffer.removeEventListener('error', onSourceBufferError);
+      }
+    };
+
+    return (chunk) => {
+      watchdog.lastChunkAt = Date.now();
+      // A stalled SourceBuffer cannot apply backpressure to a WebSocket.
+      // Rejoin at the latest cached keyframe instead of dropping arbitrary bytes.
+      queuedBytes += chunk.byteLength;
+      if (queuedBytes > MAX_QUEUED_BYTES) {
         onFailure();
         return;
       }
+      queue.push(chunk);
+      flushQueue();
+    };
+  };
 
-      const queue: Uint8Array[] = [];
-      let quotaRetries = 0;
-      let snapLiveOnUpdateEnd = false;
-
-      const onSourceBufferError = () => {
-        if (signal.aborted || cleaned) return;
-        onFailure();
-      };
-
-      const flushQueue = () => {
-        if (signal.aborted || cleaned || sourceBuffer.updating) return;
-        if (snapLiveOnUpdateEnd) {
-          snapLiveOnUpdateEnd = false;
-          snapToLiveEdge(video, playoutState);
-        }
-        const wasWaiting = playoutState.waitingForCushion;
-        const trimmed = tryTrimAndCatchUp(video, sourceBuffer, false, playoutState);
-        if (wasWaiting && !playoutState.waitingForCushion) {
-          watchdog.lastVideoTime = video.currentTime;
-          watchdog.stuckSince = Date.now();
-        }
-        if (trimmed) return;
-        const batch = drainQueue(queue);
-        if (!batch) return;
-        try {
-          sourceBuffer.appendBuffer(batch as BufferSource);
-          quotaRetries = 0;
-        } catch (err: unknown) {
-          if (isQuotaExceededError(err) && quotaRetries < 3) {
-            quotaRetries += 1;
-            queue.length = 0;
-            snapLiveOnUpdateEnd = true;
-            if (!tryTrimAndCatchUp(video, sourceBuffer, true, playoutState)) {
-              onFailure();
-            }
-            return;
-          }
-          onFailure();
-        }
-      };
-
-      sourceBuffer.addEventListener('updateend', flushQueue);
-      sourceBuffer.addEventListener('error', onSourceBufferError);
-      removeSourceBufferListeners = () => {
-        if (typeof sourceBuffer.removeEventListener === 'function') {
-          sourceBuffer.removeEventListener('updateend', flushQueue);
-          sourceBuffer.removeEventListener('error', onSourceBufferError);
-        }
-      };
-
-      void readStreamChunks(
-        url,
-        signal,
-        refreshUrl,
-        (chunk) => {
-          watchdog.lastChunkAt = Date.now();
-          queue.push(chunk);
-          flushQueue();
-        },
-        onFailure,
-      );
+  mediaSource.addEventListener(
+    'sourceopen',
+    () => {
+      if (!signal.aborted && !cleaned) connectLiveSocket(options, initBuffer);
     },
     { once: true },
   );
@@ -586,7 +611,7 @@ export function LiveStreamPlayer({
     }
   }, [muted, mode]);
 
-  // Suspend active MSE fetch when backgrounded > 10s, and cleanly resume/reconnect on visible.
+  // Suspend the live socket when backgrounded > 10s, and cleanly resume/reconnect on visible.
   useEffect(() => {
     const clearSuspendTimer = () => {
       if (hiddenSuspendTimerRef.current !== null) {
@@ -652,15 +677,15 @@ export function LiveStreamPlayer({
     };
   }, [disabled, privacyActive]);
 
-  // When camera transitions online, immediately reconnect MSE if stalled without frames or in fallback.
+  // An online update often arrives while our first keyframe is still buffering.
+  // Only accelerate a retry if the current attempt has already failed.
   const prevOnlineRef = useRef(isOnline);
   useEffect(() => {
     const becameOnline = isOnline && !prevOnlineRef.current;
     prevOnlineRef.current = isOnline;
     if (!becameOnline || disabled || privacyActive || suspendedWhileHiddenRef.current) return;
-    const readyState = videoRef.current?.readyState ?? 0;
-    if (mode === 'snapshot' || mode === 'idle' || readyState === 0) {
-      setMseAttempt((prev) => prev + 1);
+    if (mode === 'snapshot' || mseControllerRef.current?.signal.aborted) {
+      setMseAttempt(bumpAttempt);
     }
   }, [isOnline, mode, disabled, privacyActive]);
 
@@ -698,10 +723,10 @@ export function LiveStreamPlayer({
     };
 
     const switchToSnapshot = () => {
+      if (controller.signal.aborted) return;
+      controller.abort();
       cleanupMse();
-      if (!controller.signal.aborted) {
-        setMode('snapshot');
-      }
+      setMode('snapshot');
     };
 
     const handleMseFailure = () => {
@@ -747,32 +772,24 @@ export function LiveStreamPlayer({
     const refreshLiveUrl = async (): Promise<string | null> => {
       const fresh = await refreshTokenSafely(refreshStreamTokenRef.current, streamTokenRef);
       if (!fresh) return null;
-      return buildLiveStreamUrl(cameraId, variant, fresh);
+      return buildLiveSocketUrl(cameraId, variant, fresh);
     };
 
-    const start = async () => {
+    const start = () => {
       const MseCtor = getMseConstructor();
       if (!MseCtor || !videoRef.current) {
         switchToSnapshot();
         return;
       }
       try {
-        const codecs = await api.getStreamCodecs(cameraId, variant, controller.signal);
-        if (controller.signal.aborted) return;
-        const rawMime = codecs.mime_codec?.trim();
-        const mime = rawMime && !rawMime.includes('/') ? `video/mp4; codecs="${rawMime}"` : rawMime;
-        if (!mime || !MseCtor.isTypeSupported(mime)) {
-          if (mime) {
-            onCodecUnsupportedRef.current?.();
-          }
-          switchToSnapshot();
-          return;
-        }
         setMode('mse');
-        const url = buildLiveStreamUrl(cameraId, variant, streamTokenRef.current);
+        const url = buildLiveSocketUrl(cameraId, variant, streamTokenRef.current);
         mseSession = attachMseStream({
           url,
-          mimeCodec: mime,
+          onUnsupportedCodec: () => {
+            onCodecUnsupportedRef.current?.();
+            switchToSnapshot();
+          },
           mseCtor: MseCtor,
           video: videoRef.current,
           signal: controller.signal,
@@ -786,7 +803,7 @@ export function LiveStreamPlayer({
       }
     };
 
-    void start();
+    start();
 
     return () => {
       clearReconnectTimer();

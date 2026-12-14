@@ -7,6 +7,7 @@ import { LiveStreamPlayer } from '../components/LiveStreamPlayer';
 import { CamerasPage } from '../pages/CamerasPage';
 import { RecordingsPage } from '../pages/RecordingsPage';
 import { RecordingTimeline } from '../pages/RecordingTimeline';
+import { mockLiveSockets } from './liveSockets';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 class MockEventSource {
@@ -456,20 +457,7 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     URL.createObjectURL = vi.fn(() => 'blob:mock-live');
     URL.revokeObjectURL = vi.fn();
 
-    let enqueueChunk: ((chunk: Uint8Array) => void) | null = null;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        enqueueChunk = (c) => controller.enqueue(c);
-      },
-    });
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/codecs')) {
-        return jsonResponse({ mime_codec: 'avc1.640032, mp4a.40.2' });
-      }
-      return new Response(stream, { status: 200 });
-    });
+    const sockets = mockLiveSockets();
 
     const { unmount } = renderWithProviders(
       <LiveStreamPlayer
@@ -524,20 +512,24 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     act(() => {
       openListener?.();
     });
-    await waitFor(() => {
-      expect(enqueueChunk).not.toBeNull();
-    });
+    expect(sockets).toHaveLength(1);
+    const socket = sockets[0]!;
+    expect(socket.url).toBe(
+      `ws://${window.location.host}/api/v1/cameras/cam-1/streams/main/live.mp4?token=st_tok`,
+    );
+    expect(socket.binaryType).toBe('arraybuffer');
+    act(() => socket.open());
+    expect(globalThis.fetch).not.toHaveBeenCalled();
 
     // Connecting spinner stays visible until <video> fires loadeddata/playing
     expect(screen.getByText('Connecting to stream…')).toBeInTheDocument();
 
     // First chunk starts appendBuffer (sourceBuffer becomes updating=true);
     // next two chunks queue up while updating and must batch into one appendBuffer call!
-    await act(async () => {
-      enqueueChunk?.(new Uint8Array(100));
-      enqueueChunk?.(new Uint8Array(200));
-      enqueueChunk?.(new Uint8Array(300));
-      await Promise.resolve();
+    act(() => {
+      socket.receive(new Uint8Array(100));
+      socket.receive(new Uint8Array(200));
+      socket.receive(new Uint8Array(300));
     });
 
     await waitFor(() => {
@@ -604,11 +596,23 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     emitUpdateEnd();
     expect(playSpy).toHaveBeenCalledTimes(2);
 
+    // The first buffered range has stalled, but the next one has enough data to resume.
+    video.currentTime = 18.45;
+    ranges = [
+      [10, 18.5],
+      [18.65, 19.55],
+    ];
+    fireEvent.waiting(video);
+    emitUpdateEnd();
+    expect(video.currentTime).toBeCloseTo(18.65, 5);
+    expect(playSpy).toHaveBeenCalledTimes(3);
+
     unmount();
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
     expect(video.playbackRate).toBe(1.0);
   });
 
-  it('suspends MSE fetch after 10s hidden, reconnects on visible, and resumes paused video under 10s', async () => {
+  it('suspends MSE socket after 10s hidden, reconnects on visible, and resumes paused video under 10s', async () => {
     vi.useFakeTimers();
 
     const setVisibility = (state: DocumentVisibilityState) => {
@@ -685,23 +689,7 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     });
     URL.revokeObjectURL = vi.fn();
 
-    const liveSignals: AbortSignal[] = [];
-    const liveControllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/codecs')) {
-        return jsonResponse({ mime_codec: 'avc1.640032, mp4a.40.2' });
-      }
-      if (init?.signal) {
-        liveSignals.push(init.signal);
-      }
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          liveControllers.push(controller);
-        },
-      });
-      return new Response(stream, { status: 200 });
-    });
+    const sockets = mockLiveSockets();
 
     const modes: string[] = [];
     const { unmount } = renderWithProviders(
@@ -730,12 +718,10 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(liveSignals).toHaveLength(1);
-    expect(liveControllers).toHaveLength(1);
-
-    await act(async () => {
-      liveControllers[0]!.enqueue(new Uint8Array(64));
-      await Promise.resolve();
+    expect(sockets).toHaveLength(1);
+    act(() => {
+      sockets[0]!.open();
+      sockets[0]!.receive(new Uint8Array(64));
     });
     sessions[0]!.emitUpdateEnd();
     expect(playSpy).toHaveBeenCalledTimes(1);
@@ -747,19 +733,19 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(liveSignals[0]!.aborted).toBe(false);
+    expect(sockets[0]!.readyState).toBe(WebSocket.OPEN);
 
     setVisibility('visible');
     expect(playSpy).toHaveBeenCalledTimes(2);
     expect(isPaused).toBe(false);
-    expect(liveSignals).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
 
-    // Hidden for > 10s: suspends active MSE fetch cleanly without dropping to snapshot.
+    // Hidden for > 10s: suspends active MSE socket cleanly without dropping to snapshot.
     setVisibility('hidden');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(liveSignals[0]!.aborted).toBe(true);
+    expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED);
     expect(modes).not.toContain('snapshot');
 
     // Returning visible refreshes token and cleanly reconnects a fresh MSE stream.
@@ -768,10 +754,12 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(liveSignals).toHaveLength(2);
-    expect(liveSignals[1]!.aborted).toBe(false);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.readyState).toBe(WebSocket.CONNECTING);
+    act(() => sockets[1]!.open());
 
     unmount();
+    expect(sockets[1]!.readyState).toBe(WebSocket.CLOSED);
   });
 
   it('self-heals MSE on MEDIA_ERR_DECODE, QuotaExceededError backlog, and frozen-decoder watchdog', async () => {
@@ -851,23 +839,7 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     });
     URL.revokeObjectURL = vi.fn();
 
-    const liveSignals: AbortSignal[] = [];
-    const liveControllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/codecs')) {
-        return jsonResponse({ mime_codec: 'avc1.640032, mp4a.40.2' });
-      }
-      if (init?.signal) {
-        liveSignals.push(init.signal);
-      }
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          liveControllers.push(controller);
-        },
-      });
-      return new Response(stream, { status: 200 });
-    });
+    const sockets = mockLiveSockets();
 
     const modes: string[] = [];
     const { unmount } = renderWithProviders(
@@ -896,64 +868,67 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(liveSignals).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+    act(() => sockets[0]!.open());
 
     // 1. <video> error (MEDIA_ERR_DECODE) triggers fast 400ms MSE reconnect without snapshot fallback.
     act(() => {
       fireEvent.error(video);
     });
-    expect(liveSignals[0]!.aborted).toBe(true);
+    expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED);
     expect(modes).not.toContain('snapshot');
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
-    expect(liveSignals).toHaveLength(2);
+    expect(sockets).toHaveLength(2);
+    act(() => sockets[1]!.open());
     expect(modes).not.toContain('snapshot');
 
-    // 2. QuotaExceededError clears stale backlog, trims aggressively to end - 1.5s, and snaps on updateend.
+    // 2. QuotaExceededError trims to end - 1.5s, then retries the rejected fragment.
     ranges = [[0, 10.0]];
     video.currentTime = 2.0;
     throwQuotaNext = true;
-    await act(async () => {
-      liveControllers[1]!.enqueue(new Uint8Array(128));
-      await Promise.resolve();
+    const rejected = new Uint8Array([0, 0, 0, 8, 109, 111, 111, 102]);
+    act(() => {
+      sockets[1]!.receive(rejected);
     });
     expect(sbSessions[1]!.remove).toHaveBeenCalledWith(0, 8.5);
     expect(sbSessions[1]!.appendBuffer).toHaveBeenCalledTimes(1);
 
-    // Updateend after trim snaps currentTime to live edge (10.0 - 0.9 = 9.1) without re-appending dropped backlog.
     ranges = [[8.5, 10.0]];
     sbSessions[1]!.emitUpdateEnd();
     expect(video.currentTime).toBeCloseTo(9.1, 5);
-    expect(sbSessions[1]!.appendBuffer).toHaveBeenCalledTimes(1);
+    expect(sbSessions[1]!.appendBuffer).toHaveBeenCalledTimes(2);
+    expect(sbSessions[1]!.appendBuffer).toHaveBeenNthCalledWith(2, rejected);
+    sbSessions[1]!.emitUpdateEnd();
 
     // 3. Frozen-decoder watchdog: chunks keep arriving while currentTime stays stuck > 7s -> MSE reconnect.
     fireEvent.playing(video);
     for (let step = 0; step < 4; step += 1) {
-      await act(async () => {
-        liveControllers[1]!.enqueue(new Uint8Array(32));
-        await Promise.resolve();
+      act(() => {
+        sockets[1]!.receive(new Uint8Array(32));
       });
       sbSessions[1]!.emitUpdateEnd();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
     }
-    expect(liveSignals[1]!.aborted).toBe(true);
-    expect(liveSignals).toHaveLength(3);
+    expect(sockets[1]!.readyState).toBe(WebSocket.CLOSED);
+    expect(sockets).toHaveLength(3);
     expect(modes).not.toContain('snapshot');
 
     // 4. Second failure within 12s window falls back to snapshot mode.
     act(() => {
-      fireEvent.error(video);
+      sockets[2]!.open();
+      sockets[2]!.close(1006);
     });
     expect(modes).toContain('snapshot');
 
     unmount();
   });
 
-  it('auto-switches LiveCameraTile from unsupported hvc1 main stream to h264 sub stream', async () => {
+  function mockH264MediaSource() {
     class H264OnlyMediaSource extends EventTarget {
       static isTypeSupported(mime: string): boolean {
         return mime.includes('avc1');
@@ -973,30 +948,88 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
       if (ms instanceof H264OnlyMediaSource) {
         queueMicrotask(() => ms.dispatchEvent(new Event('sourceopen')));
       }
-      return 'blob:mock-hvc1-fallback';
+      return 'blob:mock-h264';
     });
     URL.revokeObjectURL = vi.fn();
+  }
 
-    const requestedUrls: string[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      requestedUrls.push(url);
-      if (url.includes('/streams/main/codecs')) {
-        return jsonResponse({
-          mime_codec: 'hvc1.1.6.L120.90, mp4a.40.2',
-          video_codec: 'h265',
-          audio_codec: 'aac',
-        });
-      }
-      if (url.includes('/streams/sub/codecs')) {
-        return jsonResponse({
-          mime_codec: 'avc1.64001f, mp4a.40.2',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-        });
-      }
-      return new Promise<Response>(() => undefined);
-    });
+  it('starts all 16 players before any codec arrives and closes pending sockets on unmount', async () => {
+    mockH264MediaSource();
+    const sockets = mockLiveSockets();
+    const cameras = Array.from({ length: 16 }, (_, index) => `cam-${index}`);
+    const { unmount } = renderWithProviders(
+      <>
+        {cameras.map((id) => (
+          <LiveStreamPlayer
+            key={id}
+            cameraId={id}
+            cameraName={id}
+            variant="sub"
+            streamToken="st_tok"
+            privacyActive={false}
+            disabled={false}
+          />
+        ))}
+      </>,
+    );
+    await waitFor(() => expect(sockets).toHaveLength(cameras.length));
+    expect(new Set(sockets.map((socket) => socket.url)).size).toBe(cameras.length);
+    expect(sockets.every((socket) => socket.readyState === WebSocket.CONNECTING)).toBe(true);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    unmount();
+    expect(sockets.every((socket) => socket.readyState === WebSocket.CLOSED)).toBe(true);
+  });
+
+  it('refreshes a failed handshake once per MSE session and delays reconnect after opening', async () => {
+    vi.useFakeTimers();
+    mockH264MediaSource();
+    const sockets = mockLiveSockets();
+    const modes: string[] = [];
+    const { unmount } = renderWithProviders(
+      <LiveStreamPlayer
+        cameraId="cam-1"
+        cameraName="Front Porch"
+        variant="sub"
+        streamToken="expired"
+        privacyActive={false}
+        disabled={false}
+        onModeChange={(mode) => modes.push(mode)}
+      />,
+      { streamToken: 'renewed' },
+    );
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(0);
+    expect(sockets[0]!.url).toContain('/streams/sub/live.mp4?token=expired');
+    sockets[0]!.close(1006);
+    await advance(0);
+    expect(sockets[1]!.url).toContain('/streams/sub/live.mp4?token=renewed');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+
+    act(() => sockets[1]!.open());
+    sockets[1]!.close(1006);
+    await advance(399);
+    expect(sockets).toHaveLength(2);
+    await advance(1);
+    expect(sockets).toHaveLength(3);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(modes).not.toContain('snapshot');
+
+    sockets[2]!.close(1006);
+    await advance(0);
+    expect(sockets[3]!.url).toContain('token=renewed');
+    act(() => sockets[3]!.close(1006));
+    await advance(0);
+    expect(sockets).toHaveLength(4);
+    expect(modes).toContain('snapshot');
+    unmount();
+  });
+
+  it('auto-switches LiveCameraTile from unsupported hvc1 main stream to h264 sub stream', async () => {
+    mockH264MediaSource();
+    const sockets = mockLiveSockets();
 
     const user = userEvent.setup();
     const tile = (state: string) => (
@@ -1014,17 +1047,37 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
 
     await waitFor(() => {
       expect(subButton).toHaveAttribute('aria-pressed', 'true');
-      expect(screen.getByText('LIVE')).toBeInTheDocument();
+      expect(sockets).toHaveLength(1);
     });
+    expect(sockets[0]!.url).toContain('/streams/sub/live.mp4?token=st_tok');
+    act(() => sockets[0]!.open());
+    expect(screen.getByText('LIVE')).toBeInTheDocument();
+
+    // Runtime status can come online before MSE produces its first frame.
+    rerender(tile('connecting'));
+    expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
+    rerender(tile('recording'));
+    expect(screen.getByText('LIVE')).toBeInTheDocument();
+    expect(screen.getByLabelText('Front Porch')).toHaveProperty('readyState', 0);
+    expect(sockets[0]!.readyState).toBe(WebSocket.OPEN);
+    expect(sockets).toHaveLength(1);
 
     await user.click(mainButton);
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED);
+    expect(sockets[1]!.url).toContain('/streams/main/live.mp4?token=st_tok');
+    act(() => sockets[1]!.open('hvc1.1.6.L120.90, mp4a.40.2'));
 
     await waitFor(() => {
-      expect(requestedUrls.some((u) => u.includes('/streams/main/codecs'))).toBe(true);
       expect(subButton).toHaveAttribute('aria-pressed', 'true');
       expect(mainButton).toHaveAttribute('aria-pressed', 'false');
-      expect(screen.getByText('LIVE')).toBeInTheDocument();
+      expect(sockets).toHaveLength(3);
     });
+    expect(sockets[1]!.readyState).toBe(WebSocket.CLOSED);
+    expect(sockets[2]!.url).toBe(sockets[0]!.url);
+    act(() => sockets[2]!.open());
+    expect(screen.getByText('LIVE')).toBeInTheDocument();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
 
     rerender(tile('reconnecting'));
     expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
@@ -1035,5 +1088,6 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
     expect(screen.getByText('OFFLINE').closest('.MuiChip-root')).toHaveClass('MuiChip-colorError');
 
     unmount();
+    expect(sockets[2]!.readyState).toBe(WebSocket.CLOSED);
   });
 });

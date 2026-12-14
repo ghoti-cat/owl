@@ -25,7 +25,6 @@ import type {
   OverviewResponse,
   RecordingsListResponse,
   StoragePruneResponse,
-  StreamCodecsResponse,
   StreamTokenResponse,
   StreamVariant,
   SystemPolicySettings,
@@ -138,13 +137,14 @@ async function apiRequest<T>(path: string, options: RequestOptions = {}): Promis
   return (await response.json()) as T;
 }
 
-export function buildLiveStreamUrl(
+export function buildLiveSocketUrl(
   cameraId: string,
   variant: StreamVariant,
   token: string,
 ): string {
   const qs = buildQuery({ token: token || undefined });
-  return `/api/v1/cameras/${encodePath(cameraId)}/streams/${encodePath(variant)}/live.mp4${qs}`;
+  const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${scheme}//${window.location.host}/api/v1/cameras/${encodePath(cameraId)}/streams/${encodePath(variant)}/live.mp4${qs}`;
 }
 
 export function buildSnapshotUrl(
@@ -215,12 +215,6 @@ export const api = {
     }).then((res) => res.devices),
   probeCamera: (payload: CameraProbeRequest) =>
     apiRequest<CameraProbeResult>('/cameras/probe', { method: 'POST', body: payload }),
-
-  getStreamCodecs: (cameraId: string, variant: StreamVariant, signal?: AbortSignal) =>
-    apiRequest<StreamCodecsResponse>(
-      `/cameras/${encodePath(cameraId)}/streams/${encodePath(variant)}/codecs`,
-      { signal },
-    ),
 
   cameraPTZ: (
     cameraId: string,

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BackupTarget, Camera, CameraEvent, OverviewResponse } from '../api/types';
@@ -10,6 +10,7 @@ import { LiveWallPage } from '../pages/LiveWallPage';
 import { RecordingsPage } from '../pages/RecordingsPage';
 import { SystemPage } from '../pages/SystemPage';
 import { formatTranscodeBadge } from '../utils/labels';
+import { mockLiveSockets } from './liveSockets';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 describe('v2 stream probing, transcoding, AI events, and remote backup UI', () => {
@@ -509,7 +510,7 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     expect(screen.getAllByText('Backed up').length).toBeGreaterThan(0);
   });
 
-  it('normalizes bare RFC 6381 codec strings from /codecs for MSE without falling back to snapshot', async () => {
+  it('normalizes the first WebSocket RFC 6381 message before adding the MSE buffer', async () => {
     const supportedChecks: string[] = [];
     const addedBuffers: string[] = [];
     const modes: string[] = [];
@@ -544,21 +545,9 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     });
     URL.revokeObjectURL = vi.fn();
 
+    const sockets = mockLiveSockets();
     let unmountPlayer: (() => void) | null = null;
     try {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        if (url === '/api/v1/cameras/cam-mse/streams/main/codecs') {
-          return jsonResponse({
-            mime_codec: 'avc1.640028, mp4a.40.2',
-            video_codec: 'h264',
-            audio_codec: 'aac',
-          });
-        }
-        // Keep the live.mp4 fetch open until aborted on unmount.
-        return new Promise<Response>(() => undefined);
-      });
-
       const rendered = renderWithProviders(
         <LiveStreamPlayer
           cameraId="cam-mse"
@@ -573,11 +562,14 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       );
       unmountPlayer = rendered.unmount;
 
-      await waitFor(() => {
-        expect(addedBuffers).toEqual(['video/mp4; codecs="avc1.640028, mp4a.40.2"']);
-        expect(modes).toContain('mse');
-      });
+      await waitFor(() => expect(sockets).toHaveLength(1));
+      expect(sockets[0]!.readyState).toBe(WebSocket.CONNECTING);
+      expect(addedBuffers).toEqual([]);
+      act(() => sockets[0]!.open('avc1.640028, mp4a.40.2'));
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(addedBuffers).toEqual(['video/mp4; codecs="avc1.640028, mp4a.40.2"']);
       expect(supportedChecks).toEqual(['video/mp4; codecs="avc1.640028, mp4a.40.2"']);
+      expect(modes).toContain('mse');
       expect(modes).not.toContain('snapshot');
       expect(fakeMediaSources).toHaveLength(1);
     } finally {
@@ -590,6 +582,7 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+    expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED);
   });
 
   it('formats software/unavailable transcode badges as FFmpeg and sends camera_id on edit-mode probe', async () => {

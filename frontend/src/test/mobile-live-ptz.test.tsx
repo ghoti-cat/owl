@@ -8,6 +8,7 @@ import { LiveCameraTile } from '../components/LiveCameraTile';
 import { LiveStreamPlayer } from '../components/LiveStreamPlayer';
 import { SystemTelemetryBar } from '../components/SystemTelemetryBar';
 import { LiveWallPage } from '../pages/LiveWallPage';
+import { mockLiveSockets } from './liveSockets';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 function mockMobileMatchMedia(mobile: boolean) {
@@ -341,14 +342,16 @@ describe('commercial NVR live monitor center, controls discovery, and mobile liv
   });
 
   it('uses iOS 17.1+ ManagedMediaSource and sets disableRemotePlayback before assigning video.src', async () => {
-    const events: string[] = [];
+    let remotePlaybackDisabledAtAttach = false;
+    const appendBuffer = vi.fn();
+    const sockets = mockLiveSockets();
     class FakeManagedMediaSource extends EventTarget {
       static readonly isTypeSupported = vi.fn(() => true);
       addSourceBuffer() {
         return {
           updating: false,
           buffered: { length: 0, start: () => 0, end: () => 0 },
-          appendBuffer: vi.fn(),
+          appendBuffer,
           remove: vi.fn(),
           addEventListener: vi.fn(),
           removeEventListener: vi.fn(),
@@ -366,15 +369,20 @@ describe('commercial NVR live monitor center, controls discovery, and mobile liv
       writable: true,
       value: FakeManagedMediaSource,
     });
-    URL.createObjectURL = vi.fn(() => 'blob:ios-mms');
+    URL.createObjectURL = vi.fn((ms: Blob | MediaSource) => {
+      if (ms instanceof FakeManagedMediaSource) {
+        queueMicrotask(() => ms.dispatchEvent(new Event('sourceopen')));
+      }
+      return 'blob:ios-mms';
+    });
     URL.revokeObjectURL = vi.fn();
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/codecs')) {
-        return jsonResponse({ mime_codec: 'avc1.640028' });
-      }
-      return new Response(new ReadableStream(), { status: 200 });
+    vi.spyOn(HTMLMediaElement.prototype, 'src', 'set').mockImplementation(function (
+      this: HTMLMediaElement,
+      src: string,
+    ) {
+      remotePlaybackDisabledAtAttach = this.disableRemotePlayback;
+      this.setAttribute('src', src);
     });
 
     const modes: string[] = [];
@@ -392,36 +400,23 @@ describe('commercial NVR live monitor center, controls discovery, and mobile liv
     );
 
     const video = screen.getByLabelText('iOS Cam') as HTMLVideoElement;
-    let disableRemoteVal = false;
-    let srcVal = '';
-    Object.defineProperty(video, 'disableRemotePlayback', {
-      configurable: true,
-      get: () => disableRemoteVal,
-      set: (v: boolean) => {
-        disableRemoteVal = v;
-        events.push(`disableRemotePlayback=${String(v)}`);
-      },
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    expect(video.src).toBe('blob:ios-mms');
+    expect(remotePlaybackDisabledAtAttach).toBe(true);
+    expect(sockets[0]!.binaryType).toBe('arraybuffer');
+    const fragment = new Uint8Array([1, 2, 3]);
+    act(() => {
+      sockets[0]!.open('avc1.640028');
+      sockets[0]!.receive(fragment);
     });
-    Object.defineProperty(video, 'src', {
-      configurable: true,
-      get: () => srcVal,
-      set: (v: string) => {
-        srcVal = v;
-        events.push(`src=${v}`);
-      },
-    });
-
-    await waitFor(() => {
-      expect(modes).toContain('mse');
-      expect(srcVal).toBe('blob:ios-mms');
-    });
-
-    expect(FakeManagedMediaSource.isTypeSupported).toHaveBeenCalled();
-    expect(events.indexOf('disableRemotePlayback=true')).toBeGreaterThanOrEqual(0);
-    expect(events.indexOf('disableRemotePlayback=true')).toBeLessThan(
-      events.indexOf('src=blob:ios-mms'),
+    expect(FakeManagedMediaSource.isTypeSupported).toHaveBeenCalledWith(
+      'video/mp4; codecs="avc1.640028"',
     );
+    expect(modes).toContain('mse');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(appendBuffer).toHaveBeenCalledWith(fragment);
     unmount();
+    expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED);
   });
 
   it('toggles iOS Theater Fullscreen while preserving PTZ HUD, supports 1x-4x pinch-zoom, Wake Lock, and collapsible mobile telemetry', async () => {
