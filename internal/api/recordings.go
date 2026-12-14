@@ -322,6 +322,16 @@ func (s *Server) handlePruneStorage(w http.ResponseWriter, r *http.Request, id a
 	return nil
 }
 
+func (s *Server) applyRecordingProgress(rec *store.Recording) {
+	if rec.Status != store.RecordingActive || s.hub == nil {
+		return
+	}
+	if durationMS, sizeBytes, ok := s.hub.RecordingProgress(rec.CameraID, rec.ID); ok {
+		rec.DurationMS = durationMS
+		rec.SizeBytes = sizeBytes
+	}
+}
+
 func (s *Server) handleListRecordings(w http.ResponseWriter, r *http.Request, _ authIdentity) error {
 	from, err := queryTime(r, "from")
 	if err != nil {
@@ -353,6 +363,9 @@ func (s *Server) handleListRecordings(w http.ResponseWriter, r *http.Request, _ 
 	if err != nil {
 		return err
 	}
+	for i := range recs {
+		s.applyRecordingProgress(&recs[i])
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recordings": recs,
 		"total":      total,
@@ -365,6 +378,7 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request, _ au
 	if err != nil {
 		return err
 	}
+	s.applyRecordingProgress(&rec)
 	writeJSON(w, http.StatusOK, rec)
 	return nil
 }

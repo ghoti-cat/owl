@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LiveStreamPlayer } from '../components/LiveStreamPlayer';
@@ -7,12 +7,12 @@ import { SystemPage } from '../pages/SystemPage';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 describe('recordings timeline and users last-admin protection', () => {
-  it('renders 24-hour timeline segments, playback speed switcher, and download link with stream token', async () => {
+  it('shows the clip download and speed controls and limits playback to the recorded duration', async () => {
     const today = '2026-12-08';
-    const seg1Start = `${today}T08:00:00.000Z`;
-    const seg1End = `${today}T08:15:00.000Z`;
-    const seg2Start = `${today}T09:00:00.000Z`;
-    const seg2End = `${today}T09:15:00.000Z`;
+    const seg1Start = new Date(`${today}T08:00:00`).toISOString();
+    const seg1End = new Date(`${today}T08:20:00`).toISOString();
+    const seg2Start = new Date(`${today}T09:00:00`).toISOString();
+    const seg2End = new Date(`${today}T09:15:00`).toISOString();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -104,7 +104,7 @@ describe('recordings timeline and users last-admin protection', () => {
       return jsonResponse({}, 404);
     });
 
-    const targetAt = `${today}T08:05:00.000Z`;
+    const targetAt = new Date(`${today}T08:05:00`).toISOString();
     const user = userEvent.setup();
     renderWithProviders(<RecordingsPage />, {
       initialEntry: `/recordings?camera_id=cam-1&date=${today}&at=${encodeURIComponent(targetAt)}`,
@@ -112,7 +112,12 @@ describe('recordings timeline and users last-admin protection', () => {
     });
 
     expect(await screen.findByTestId('recording-timeline-bar')).toBeInTheDocument();
-    const downloadLink = await screen.findByRole('link', { name: 'Download MP4' });
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    const downloadLink = within(tile).getByRole('link', { name: 'Download MP4' });
+    expect(tile.querySelector('video')).not.toHaveAttribute('controls');
+    expect(tile.querySelector('video')?.currentTime).toBe(300);
+    expect(tile).toHaveTextContent('15:00');
+    expect(tile).toHaveTextContent('50.0 MiB');
     expect(downloadLink).toHaveAttribute(
       'href',
       '/api/v1/recordings/rec-1/stream?token=st_token_42&download=true',
@@ -126,6 +131,13 @@ describe('recordings timeline and users last-admin protection', () => {
     const speed2x = screen.getByRole('button', { name: '2×' });
     await user.click(speed2x);
     expect(speed2x).toHaveAttribute('aria-pressed', 'true');
+
+    // The database end time is five minutes later than the last playable frame.
+    const slider = screen.getByRole('slider', { name: '24-Hour Timeline' });
+    fireEvent.change(slider, { target: { value: String(Date.parse(seg1Start) + 900_000) } });
+    expect(tile).toHaveTextContent('No recording at 08:15:00');
+    expect(tile.querySelector('video')).toBeNull();
+    expect(downloadLink).not.toBeInTheDocument();
   });
 
   it('protects the last local admin user from deletion, demotion, and disabling', async () => {

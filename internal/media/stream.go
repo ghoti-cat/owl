@@ -660,6 +660,11 @@ func (p *streamPipeline) runLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// Live timestamps continue across reconnects, but a recording must not
+		// span the outage. The next session opens a new segment on its first IDR.
+		if p.recorder != nil {
+			p.recorder.Finalize()
+		}
 		if time.Since(started) > 3*time.Second {
 			backoff.Reset()
 		}

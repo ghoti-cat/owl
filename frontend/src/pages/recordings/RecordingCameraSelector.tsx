@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
@@ -26,6 +26,7 @@ import { cameraStatus, formatCameraProtocol, formatCameraState } from '../../uti
 export type RecordingSyncMode = 'single' | 'multi';
 
 interface RecordingCameraSelectorProps {
+  dateControls: ReactNode;
   cameras: Camera[];
   selectedCameraIds: string[];
   syncMode: RecordingSyncMode;
@@ -300,6 +301,7 @@ function CameraPreviewCard({
 }
 
 export function RecordingCameraSelector({
+  dateControls,
   cameras,
   selectedCameraIds,
   syncMode,
@@ -326,7 +328,7 @@ export function RecordingCameraSelector({
   }, [cameras, searchQuery]);
 
   return (
-    <Stack spacing={1.25} sx={{ width: '100%', minWidth: 0 }}>
+    <Stack spacing={1.5} sx={{ width: '100%', minWidth: 0, containerType: 'inline-size' }}>
       <Stack
         direction="row"
         spacing={1}
@@ -335,58 +337,7 @@ export function RecordingCameraSelector({
         flexWrap="wrap"
         useFlexGap
       >
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Typography variant="caption" color="text.secondary" fontWeight={700}>
-            {syncMode === 'multi' ? t('recordings.camerasLabel') : t('recordings.cameraLabel')}
-          </Typography>
-
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            color="primary"
-            value={syncMode}
-            aria-label={t('recordings.modeLabel')}
-            onChange={(_, next: RecordingSyncMode | null) => {
-              if (next) onSyncModeChange(next);
-            }}
-            sx={{
-              '& .MuiToggleButton-root': {
-                py: 0.3,
-                px: 1.1,
-                fontSize: '0.75rem',
-                minHeight: { xs: 34, sm: 28 },
-              },
-            }}
-          >
-            <ToggleButton value="single">
-              <CropSquareIcon sx={{ fontSize: 15, mr: 0.5 }} />
-              {t('recordings.modeSingle')}
-            </ToggleButton>
-            <ToggleButton value="multi" disabled={cameras.length < 2}>
-              <GridViewIcon sx={{ fontSize: 15, mr: 0.5 }} />
-              {t('recordings.modeMulti')}
-            </ToggleButton>
-          </ToggleButtonGroup>
-
-          {syncMode === 'multi' && (
-            <Chip
-              size="small"
-              color="primary"
-              variant="outlined"
-              label={t('recordings.selectedCount', {
-                count: selectedCameraIds.length,
-                max: maxSyncCameras,
-              })}
-              sx={{
-                height: 22,
-                fontFamily: MONO_FONT_FAMILY,
-                fontSize: '0.68rem',
-                fontWeight: 700,
-              }}
-            />
-          )}
-        </Stack>
-
+        {dateControls}
         {showSearch && (
           <TextField
             size="small"
@@ -418,11 +369,73 @@ export function RecordingCameraSelector({
               },
             }}
             sx={{
-              width: { xs: '100%', sm: 210 },
-              '& .MuiInputBase-input': { py: 0.55, fontSize: '0.8rem' },
+              width: 210,
+              ml: 'auto',
+              '@container (max-width: 900px)': { width: '100%', order: 1 },
             }}
           />
         )}
+
+        <Stack
+          direction="row"
+          alignItems="center"
+          justifyContent="flex-end"
+          flexWrap="wrap"
+          spacing={1}
+          useFlexGap
+          sx={{ ml: showSearch ? 0 : 'auto', '@container (max-width: 900px)': { ml: 'auto' } }}
+        >
+          {syncMode === 'multi' && (
+            <Chip
+              size="small"
+              color="primary"
+              variant="outlined"
+              label={`${selectedCameraIds.length}/${maxSyncCameras}`}
+              title={t('recordings.selectedCount', {
+                count: selectedCameraIds.length,
+                max: maxSyncCameras,
+              })}
+              sx={{
+                height: 22,
+                fontFamily: MONO_FONT_FAMILY,
+                fontSize: '0.68rem',
+                fontWeight: 700,
+              }}
+            />
+          )}
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            color="primary"
+            value={syncMode}
+            aria-label={t('recordings.modeLabel')}
+            onChange={(_, next: RecordingSyncMode | null) => {
+              if (next) onSyncModeChange(next);
+            }}
+            sx={{
+              '& .MuiToggleButton-root': {
+                height: 40,
+                px: 1.75,
+                fontSize: '0.875rem',
+                whiteSpace: 'nowrap',
+                '@container (max-width: 680px)': {
+                  px: 1,
+                  fontSize: '0.8125rem',
+                  '& .MuiSvgIcon-root': { fontSize: 16, mr: 0.5 },
+                },
+              },
+            }}
+          >
+            <ToggleButton value="single">
+              <CropSquareIcon sx={{ fontSize: 18, mr: 0.75 }} />
+              {t('recordings.modeSingle')}
+            </ToggleButton>
+            <ToggleButton value="multi" disabled={cameras.length < 2}>
+              <GridViewIcon sx={{ fontSize: 18, mr: 0.75 }} />
+              {t('recordings.modeMulti')}
+            </ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
       </Stack>
 
       <Box

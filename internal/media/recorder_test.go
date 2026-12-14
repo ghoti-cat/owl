@@ -15,6 +15,110 @@ import (
 	"github.com/ghoti-cat/owl/internal/media/rtsp"
 )
 
+func TestRecordingProgressTracksOnlyFlushedMedia(t *testing.T) {
+	cat := &memoryCatalog{}
+	hub, err := NewHub(cat, HubOptions{RecordingsDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hub.Close() }()
+	const cameraID = "cam-progress"
+	hub.SyncCamera(CameraSpec{ID: cameraID, Mode: ModeContinuous, MainStreamURL: "mock://synthetic"})
+	main, _, err := hub.resolveStream(cameraID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drive the pipeline synchronously so only keyframes trigger a flush.
+	gen := rtsp.NewSyntheticGenerator(25, 2, false)
+	next := func() { main.handleAccessUnit(t.Context(), gen.NextFrame().AccessUnit) }
+	next()
+	next()
+	if len(cat.started) != 1 {
+		t.Fatal("expected one open segment")
+	}
+	seg := cat.started[0]
+	check := func(camera, id string, wantDuration, wantSize int64, wantOK bool) {
+		t.Helper()
+		duration, size, ok := hub.RecordingProgress(camera, id)
+		if duration != wantDuration || size != wantSize || ok != wantOK {
+			t.Fatalf("progress = (%d, %d, %v), want (%d, %d, %v)", duration, size, ok, wantDuration, wantSize, wantOK)
+		}
+	}
+	initSize := int64(len(main.initSeg))
+	check(cameraID, seg.ID, 0, initSize, true)
+	check("missing", seg.ID, 0, 0, false)
+	check(cameraID, "other", 0, 0, false)
+
+	next()
+	firstGOP, err := os.ReadFile(seg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(firstGOP)) <= initSize {
+		t.Fatal("expected flushed media beyond the init segment")
+	}
+	check(cameraID, seg.ID, 80, int64(len(firstGOP)), true)
+	next()
+	check(cameraID, seg.ID, 80, int64(len(firstGOP)), true)
+
+	main.recorder.Finalize()
+	check(cameraID, seg.ID, 0, 0, false)
+	next()
+	if len(cat.started) != 2 {
+		t.Fatal("expected a new segment")
+	}
+	check(cameraID, seg.ID, 0, 0, false)
+	check(cameraID, cat.started[1].ID, 0, initSize, true)
+}
+
+func TestRecorderFinalizesBeforeReconnect(t *testing.T) {
+	source, err := rtsp.NewTestServer(rtsp.TestServerOptions{FPS: 25, GOPSize: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.Close() }()
+	cat := &memoryCatalog{}
+	rec := newSegmentRecorder(t.TempDir(), "cam-disconnect", defaultSegmentDuration, cat, nil)
+	p := newStreamPipeline(streamConfig{
+		cameraID: rec.cameraID, streamURL: source.URL(), transport: "tcp", mode: ModeContinuous,
+	}, nil, rec, func() (string, bool) { return TriggerContinuous, true }, nil)
+	defer p.stop()
+	if err := p.waitReady(t.Context(), t.Context(), 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for p.stats().State != "reconnecting" {
+		if time.Now().After(deadline) {
+			t.Fatal("source did not enter reconnect backoff")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if segments := cat.completedCopy(); rec.Active() || len(segments) != 1 || segments[0].DurationMS <= 0 {
+		t.Fatalf("expected one finalized recording before retry, got %+v", segments)
+	}
+}
+
+func TestRecorderDelayedFinalizationExcludesDowntime(t *testing.T) {
+	cat := &memoryCatalog{}
+	rec := newSegmentRecorder(t.TempDir(), "cam-delayed", defaultSegmentDuration, cat, nil)
+	p := newStreamPipeline(streamConfig{}, nil, rec, func() (string, bool) { return TriggerContinuous, true }, nil)
+	gen := rtsp.NewSyntheticGenerator(1, 10, false)
+	for range 327 {
+		p.handleAccessUnit(t.Context(), gen.NextFrame().AccessUnit)
+	}
+	// Simulate a late close without waiting for the outage in real time.
+	start := time.Date(2020, 1, 2, 5, 9, 12, 0, time.UTC)
+	rec.seg.StartedAt = start
+	rec.Finalize()
+	segments := cat.completedCopy()
+	if len(segments) != 1 || segments[0].DurationMS != 327000 || !segments[0].EndedAt.Equal(start.Add(327*time.Second)) {
+		t.Fatalf("expected only the 327 seconds of recorded video, got %+v", segments)
+	}
+}
+
 func TestRecorderSegmentRotation(t *testing.T) {
 	recDir := t.TempDir()
 	cat := &memoryCatalog{}
@@ -57,6 +161,9 @@ func TestRecorderSegmentRotation(t *testing.T) {
 	}
 
 	for i, seg := range segs {
+		if i > 0 && !segs[i-1].EndedAt.Equal(seg.StartedAt) {
+			t.Errorf("rotation boundary mismatch: previous end = %v, next start = %v", segs[i-1].EndedAt, seg.StartedAt)
+		}
 		if seg.CameraID != "cam-rot" || seg.VideoCodec != "h264" || seg.Width != 320 || seg.Height != 180 {
 			t.Errorf("segment[%d] metadata mismatch: %+v", i, seg)
 		}

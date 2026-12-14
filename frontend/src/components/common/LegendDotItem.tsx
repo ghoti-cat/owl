@@ -5,6 +5,7 @@ import Typography from '@mui/material/Typography';
 interface LegendDotItemProps {
   color: string;
   label: string;
+  shape?: 'circle' | 'diamond';
   dotSize?: number;
   tabularNums?: boolean;
 }
@@ -12,6 +13,7 @@ interface LegendDotItemProps {
 export function LegendDotItem({
   color,
   label,
+  shape = 'circle',
   dotSize = 8,
   tabularNums = false,
 }: LegendDotItemProps) {
@@ -23,7 +25,8 @@ export function LegendDotItem({
           display: 'inline-block',
           width: dotSize,
           height: dotSize,
-          borderRadius: '50%',
+          borderRadius: shape === 'circle' ? '50%' : 0,
+          transform: shape === 'diamond' ? 'rotate(45deg)' : undefined,
           bgcolor: color,
           flexShrink: 0,
         }}

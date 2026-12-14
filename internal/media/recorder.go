@@ -120,7 +120,7 @@ func (r *segmentRecorder) WriteSample(ctx context.Context, sample fmp4.VideoSamp
 	}
 
 	if r.active && sample.IsKeyframe {
-		if r.rotateOnKeyframeLocked(initSeg, trigger, &firePressure) {
+		if r.rotateOnKeyframeLocked(now, initSeg, trigger, &firePressure) {
 			changed = true
 		}
 	}
@@ -158,7 +158,7 @@ func (r *segmentRecorder) WriteSample(ctx context.Context, sample fmp4.VideoSamp
 	return writeErr
 }
 
-func (r *segmentRecorder) rotateOnKeyframeLocked(initSeg []byte, trigger string, firePressure *func()) (changed bool) {
+func (r *segmentRecorder) rotateOnKeyframeLocked(now time.Time, initSeg []byte, trigger string, firePressure *func()) (changed bool) {
 	if err := r.flushPendingLocked(firePressure); err != nil {
 		r.logger.Warn("flush pending samples failed", "camera_id", r.cameraID, "err", err)
 		if !r.active {
@@ -172,7 +172,8 @@ func (r *segmentRecorder) rotateOnKeyframeLocked(initSeg []byte, trigger string,
 	durationReached := time.Since(r.startedMono) >= r.segmentDuration
 	triggerChanged := r.seg.Trigger != trigger
 	if initChanged || durationReached || triggerChanged {
-		r.finalizeLocked(firePressure)
+		// Both segments share the keyframe boundary, regardless of sync latency.
+		r.finalizeLocked(now, firePressure)
 		return true
 	}
 	return false
@@ -270,7 +271,7 @@ func (r *segmentRecorder) Finalize() {
 	var firePressure func()
 	wasActive := r.active
 	if wasActive {
-		r.finalizeLocked(&firePressure)
+		r.finalizeLocked(time.Now().UTC(), &firePressure)
 	}
 	r.mu.Unlock()
 	if firePressure != nil {
@@ -292,6 +293,19 @@ func (r *segmentRecorder) Active() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.active
+}
+
+func (r *segmentRecorder) progress(recordingID string) (durationMS, sizeBytes int64, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active || r.seg.ID != recordingID {
+		return 0, 0, false
+	}
+	return videoDurationMS(r.flushedEndPTS), r.writtenBytes, true
+}
+
+func videoDurationMS(endPTS uint64) int64 {
+	return int64(convertScale(endPTS, 1000, fmp4.VideoTimescale))
 }
 
 func (r *segmentRecorder) openSegmentFile(fullPath string) (segmentFile, error) {
@@ -456,6 +470,7 @@ func (r *segmentRecorder) flushPendingAudioLocked(firePressure *func()) error {
 }
 
 func (r *segmentRecorder) closeAfterWriteFailureLocked(preOffset int64) {
+	endedAt := time.Now().UTC()
 	initLen := int64(len(r.initData))
 	hasMedia := preOffset > initLen
 
@@ -473,7 +488,6 @@ func (r *segmentRecorder) closeAfterWriteFailureLocked(preOffset int64) {
 
 	seg := r.seg
 	flushedEndPTS := r.flushedEndPTS
-	startedMono := r.startedMono
 
 	r.active = false
 	r.writtenBytes = 0
@@ -487,10 +501,10 @@ func (r *segmentRecorder) closeAfterWriteFailureLocked(preOffset int64) {
 		return
 	}
 
-	r.catalogCompletedLocked(seg, preOffset, flushedEndPTS, startedMono)
+	r.catalogCompletedLocked(seg, preOffset, flushedEndPTS, endedAt)
 }
 
-func (r *segmentRecorder) finalizeLocked(firePressure *func()) {
+func (r *segmentRecorder) finalizeLocked(endedAt time.Time, firePressure *func()) {
 	if !r.active {
 		return
 	}
@@ -518,7 +532,6 @@ func (r *segmentRecorder) finalizeLocked(firePressure *func()) {
 
 	seg := r.seg
 	flushedEndPTS := r.flushedEndPTS
-	startedMono := r.startedMono
 
 	r.active = false
 	r.writtenBytes = 0
@@ -536,19 +549,24 @@ func (r *segmentRecorder) finalizeLocked(firePressure *func()) {
 	if info, err := os.Stat(seg.Path); err == nil {
 		sizeBytes = info.Size()
 	}
-	r.catalogCompletedLocked(seg, sizeBytes, flushedEndPTS, startedMono)
+	r.catalogCompletedLocked(seg, sizeBytes, flushedEndPTS, endedAt)
 }
 
-func (r *segmentRecorder) catalogCompletedLocked(seg SegmentRecord, sizeBytes int64, flushedEndPTS uint64, startedMono time.Time) {
-	endedAt := time.Now().UTC()
+func (r *segmentRecorder) catalogCompletedLocked(seg SegmentRecord, sizeBytes int64, flushedEndPTS uint64, endedAt time.Time) {
 	if endedAt.Before(seg.StartedAt) {
 		endedAt = seg.StartedAt
 	}
 
-	durationMS := int64(flushedEndPTS * 1000 / fmp4.VideoTimescale)
-	wallMS := max(endedAt.Sub(seg.StartedAt).Milliseconds(), time.Since(startedMono).Milliseconds())
-	if durationMS <= 0 && wallMS > 0 {
-		durationMS = wallMS
+	durationMS := videoDurationMS(flushedEndPTS)
+	if durationMS <= 0 {
+		durationMS = max(endedAt.Sub(seg.StartedAt).Milliseconds(), time.Since(r.startedMono).Milliseconds())
+	} else {
+		// Keep ordinary frame jitter at stop/rotation boundaries, but exclude
+		// time spent waiting for a stalled source to disconnect.
+		mediaEnd := seg.StartedAt.Add(time.Duration(durationMS) * time.Millisecond)
+		if endedAt.Sub(mediaEnd) > time.Second {
+			endedAt = mediaEnd
+		}
 	}
 
 	completed := seg

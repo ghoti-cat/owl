@@ -318,6 +318,16 @@ func (h *Hub) TriggerEventRecording(cameraID string, holdDuration time.Duration)
 	}
 }
 
+// RecordingProgress returns the flushed video duration and total bytes written
+// only while the requested recording is the camera's active segment.
+func (h *Hub) RecordingProgress(cameraID, recordingID string) (durationMS, sizeBytes int64, ok bool) {
+	main, _, err := h.resolveStream(cameraID, "main")
+	if err != nil || main.recorder == nil {
+		return 0, 0, false
+	}
+	return main.recorder.progress(recordingID)
+}
+
 // Stats returns live runtime telemetry for the given camera ID.
 func (h *Hub) Stats(cameraID string) RuntimeStats {
 	h.mu.RLock()

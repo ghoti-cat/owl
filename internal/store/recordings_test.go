@@ -39,6 +39,40 @@ func TestEventRecordingLinksOnEitherSideOfFirstKeyframe(t *testing.T) {
 	}
 }
 
+func TestRecordingDelayedCloseDoesNotCoverDowntime(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	cam, err := st.CreateCamera(ctx, CameraInput{Name: "Porch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 13, 5, 9, 12, 0, time.UTC)
+	end := start.Add(327 * time.Second)
+	for _, tc := range []struct {
+		id            string
+		closeAt, want time.Time
+	}{
+		{"outage", start.Add(18 * time.Hour), end},
+		{"rotation", end.Add(100 * time.Millisecond), end.Add(100 * time.Millisecond)},
+	} {
+		_, err := st.CreateRecordingSegment(ctx, Recording{
+			ID: tc.id, Path: tc.id + ".mp4", CameraID: cam.ID, Status: RecordingCompleted,
+			StartedAt: start, EndedAt: &tc.closeAt, DurationMS: 327_000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetRecording(ctx, tc.id)
+		if err != nil || got.EndedAt == nil || !got.EndedAt.Equal(tc.want) {
+			t.Fatalf("%s end = %v, want %v, err = %v", tc.id, got.EndedAt, tc.want, err)
+		}
+	}
+	rows, total, err := st.ListRecordings(ctx, RecordingFilter{From: &end})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != "rotation" {
+		t.Fatalf("recordings from 05:14:39: %+v, total=%d, err=%v", rows, total, err)
+	}
+}
+
 func TestListRecordingsOverlappingWindow(t *testing.T) {
 	ctx := t.Context()
 	st := openTestStore(t)

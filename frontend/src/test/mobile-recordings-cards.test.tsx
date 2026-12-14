@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Camera, CameraEvent, RecordingSegment } from '../api/types';
 import { RecordingsPage } from '../pages/RecordingsPage';
-import { RecordingTimeline } from '../pages/RecordingTimeline';
+import { TestRecordingTimeline } from './TestRecordingTimeline';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 function mockMobileViewport() {
@@ -224,6 +224,16 @@ describe('commercial recordings switcher, monitor-over-timeline mobile layout, a
 
     expect(within(okCard).getByRole('button', { name: 'Play' })).toBeEnabled();
     expect(within(badCard).getByRole('button', { name: 'Play' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '1h' }));
+    expect(okCard).toBeInTheDocument();
+    expect(badCard).not.toBeInTheDocument();
+    const later = screen.getByRole('button', { name: 'Pan timeline later' });
+    fireEvent.click(later);
+    expect(screen.queryByTestId('recording-segment-card-rec-bad')).not.toBeInTheDocument();
+    fireEvent.click(later);
+    expect(screen.queryByTestId('recording-segment-card-rec-ok')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recording-segment-card-rec-bad')).toBeInTheDocument();
   });
 
   it('renders precision graduated ruler, hover ghost cursor, and 24px touch event markers on RecordingTimeline', () => {
@@ -241,7 +251,7 @@ describe('commercial recordings switcher, monitor-over-timeline mobile layout, a
 
     const onSeek = vi.fn();
     renderWithProviders(
-      <RecordingTimeline
+      <TestRecordingTimeline
         dayStartMs={dayStart}
         tracks={[
           {

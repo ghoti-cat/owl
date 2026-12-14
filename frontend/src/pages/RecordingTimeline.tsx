@@ -27,13 +27,19 @@ import { useI18n } from '../i18n/context';
 import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatClock, formatDurationMs } from '../utils/format';
 import { formatEventType } from '../utils/labels';
+import {
+  DAY_MS,
+  type TimelineView,
+  type useTimelineView,
+  visibleSegmentRange,
+} from './recordings/timeline';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const MIN_WINDOW_MS = 5 * MINUTE_MS;
 const MAJOR_TICK_COUNT = 6;
 const MINOR_SUBDIVISIONS = 5;
+const EVENT_MARKER_COLOR = '#fb923c';
 
 const ZOOM_PRESETS = [
   { label: '24h', ms: 24 * HOUR_MS },
@@ -47,11 +53,6 @@ const activeEdgePulse = keyframes`
   0%, 100% { box-shadow: inset -2px 0 0 rgba(255, 255, 255, 0.85), 0 0 6px rgba(248, 113, 113, 0.55); }
   50% { box-shadow: inset -2px 0 0 rgba(255, 255, 255, 0.35), 0 0 2px rgba(248, 113, 113, 0.25); }
 `;
-
-interface TimelineView {
-  windowMs: number;
-  offsetMs: number;
-}
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -82,7 +83,7 @@ export interface TimelineTrack {
 }
 
 interface RecordingTimelineProps {
-  dayStartMs: number;
+  timeline: ReturnType<typeof useTimelineView>;
   tracks: TimelineTrack[];
   playheadMs: number | null;
   selectedRecordingIds: Set<string>;
@@ -91,29 +92,10 @@ interface RecordingTimelineProps {
   onScrubEnd?: () => void;
 }
 
-function segmentRibbonStyle(seg: RecordingSegment): { background: string; borderColor: string } {
-  if (seg.status === 'corrupted') {
-    return {
-      background: 'linear-gradient(180deg, #fbbf24 0%, #b45309 100%)',
-      borderColor: 'rgba(253, 224, 71, 0.48)',
-    };
-  }
-  if (seg.status === 'recording') {
-    return {
-      background: 'linear-gradient(180deg, #f87171 0%, #dc2626 100%)',
-      borderColor: 'rgba(252, 165, 165, 0.62)',
-    };
-  }
-  if (seg.trigger === 'event') {
-    return {
-      background: 'linear-gradient(180deg, #38bdf8 0%, #0284c7 100%)',
-      borderColor: 'rgba(125, 211, 252, 0.5)',
-    };
-  }
-  return {
-    background: 'linear-gradient(180deg, #00cfa8 0%, #009e7f 100%)',
-    borderColor: 'rgba(94, 234, 212, 0.5)',
-  };
+function segmentColor(seg: RecordingSegment): string {
+  if (seg.status === 'corrupted') return '#fbbf24';
+  if (seg.status === 'recording') return '#f87171';
+  return seg.trigger === 'event' ? '#38bdf8' : '#00b894';
 }
 
 function formatTickLabel(dayStartMs: number, offsetMs: number, includeSeconds: boolean): string {
@@ -249,6 +231,7 @@ function TimelineRuler({
       data-testid="timeline-ruler"
       sx={{
         position: 'relative',
+        containerType: 'inline-size',
         height: 28,
         bgcolor: '#08100f',
         borderBottom: '1px solid rgba(255, 255, 255, 0.09)',
@@ -296,6 +279,7 @@ function TimelineRuler({
                 position: 'absolute',
                 top: 3,
                 left: labelLeft,
+                '@container (max-width: 540px)': { display: idx % 2 ? 'none' : 'block' },
                 right: isLast ? 6 : undefined,
                 transform: isFirst || isLast ? 'none' : 'translateX(-50%)',
                 fontFamily: MONO_FONT_FAMILY,
@@ -344,7 +328,7 @@ function PlayheadOverlay({
       <Box
         sx={{
           position: 'absolute',
-          top: 0,
+          top: 17,
           left: '50%',
           transform: 'translateX(-50%)',
           width: 12,
@@ -357,7 +341,7 @@ function PlayheadOverlay({
         data-testid="timeline-playhead-badge"
         sx={{
           position: 'absolute',
-          top: 9,
+          top: 2,
           ...pillHorizontalStyle(playheadPct),
           px: 0.75,
           py: 0.15,
@@ -446,6 +430,8 @@ function TrackRow({
   return (
     <Box
       data-testid={`timeline-track-${track.cameraId}`}
+      role="group"
+      aria-label={track.cameraName}
       sx={{
         position: 'relative',
         height: isMobile ? 44 : 40,
@@ -455,75 +441,26 @@ function TrackRow({
         overflow: 'hidden',
       }}
     >
-      <Stack
-        direction="row"
-        spacing={0.6}
-        alignItems="center"
-        sx={{
-          position: 'absolute',
-          left: 8,
-          top: '50%',
-          transform: 'translateY(-50%)',
-          zIndex: 3,
-          pointerEvents: 'none',
-          px: 0.75,
-          py: 0.2,
-          borderRadius: 0.75,
-          bgcolor: 'rgba(8, 16, 15, 0.82)',
-          border: '1px solid rgba(255, 255, 255, 0.12)',
-          maxWidth: 160,
-        }}
-      >
-        <Box
-          sx={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            flexShrink: 0,
-            bgcolor: trackDotColor(track.recordings),
-          }}
-        />
-        <Typography
-          variant="caption"
-          noWrap
-          sx={{
-            color: '#e2f1ee',
-            fontWeight: 600,
-            fontSize: '0.68rem',
-            lineHeight: 1.2,
-          }}
-        >
-          {track.cameraName}
-        </Typography>
-      </Stack>
-
       {track.recordings.map((seg) => {
-        const segStart = Date.parse(seg.started_at);
-        if (Number.isNaN(segStart)) return null;
-        const segEnd = seg.ended_at
-          ? Date.parse(seg.ended_at)
-          : segStart + Math.max(seg.duration_ms, 15 * 60 * 1000);
-        const clampedStart = Math.max(windowStartMs, segStart);
-        const clampedEnd = Math.min(windowEndMs, segEnd);
-        if (!Number.isFinite(clampedEnd) || clampedEnd <= clampedStart) return null;
-
+        const visible = visibleSegmentRange(seg, windowStartMs, windowEndMs);
+        if (!visible) return null;
+        const { start: clampedStart, end: clampedEnd } = visible;
         const leftPct = ((clampedStart - windowStartMs) / windowMs) * 100;
-        const widthPct = Math.max(0.45, ((clampedEnd - clampedStart) / windowMs) * 100);
+        const widthPct = ((clampedEnd - clampedStart) / windowMs) * 100;
         const isSelected = selectedRecordingIds.has(seg.id);
         const startClock = formatClock(seg.started_at);
+        const durationLabel = seg.duration_ms
+          ? formatDurationMs(seg.duration_ms)
+          : t(`recordings.status.${seg.status}`);
         let segOpacity = 0.9;
         if (seg.status === 'corrupted') {
           segOpacity = 0.72;
         } else if (isSelected) {
           segOpacity = 1;
         }
-        const ribbon = segmentRibbonStyle(seg);
 
         return (
-          <Tooltip
-            key={seg.id}
-            title={`${track.cameraName} · ${startClock} (${formatDurationMs(seg.duration_ms)})`}
-          >
+          <Tooltip key={seg.id} title={`${track.cameraName} · ${startClock} (${durationLabel})`}>
             <Box
               component="button"
               type="button"
@@ -545,13 +482,13 @@ function TrackRow({
                 bottom: 5,
                 left: `${leftPct}%`,
                 width: `${widthPct}%`,
-                background: ribbon.background,
-                border: '1px solid',
-                borderColor: isSelected ? '#ffffff' : ribbon.borderColor,
-                borderRadius: 1,
-                boxShadow: isSelected
-                  ? '0 0 0 1px rgba(255, 255, 255, 0.9), 0 0 10px rgba(0, 207, 168, 0.38)'
-                  : 'none',
+                minWidth: '1px',
+                bgcolor: segmentColor(seg),
+                border: 0,
+                borderRight: '1px solid rgba(8, 16, 15, 0.45)',
+                borderRadius: 0,
+                outline: isSelected ? '2px solid #fff' : undefined,
+                outlineOffset: -2,
                 animation:
                   seg.status === 'recording'
                     ? `${activeEdgePulse} 1.8s ease-in-out infinite`
@@ -605,13 +542,14 @@ function TrackRow({
                 alignItems: 'center',
                 justifyContent: 'center',
                 '&:hover .owl-event-diamond': {
-                  transform: 'translateX(-50%) rotate(45deg) scale(1.2)',
+                  transform: 'rotate(45deg) scale(1.2)',
                 },
               }}
             >
               <Box
                 sx={{
-                  position: 'relative',
+                  display: 'grid',
+                  placeContent: 'center',
                   width: 3,
                   height: '100%',
                   bgcolor: 'rgba(245, 158, 11, 0.85)',
@@ -621,14 +559,11 @@ function TrackRow({
                 <Box
                   className="owl-event-diamond"
                   sx={{
-                    position: 'absolute',
-                    top: 3,
-                    left: '50%',
                     width: 8,
                     height: 8,
-                    bgcolor: '#fb923c',
+                    bgcolor: EVENT_MARKER_COLOR,
                     border: '1px solid #0b1413',
-                    transform: 'translateX(-50%) rotate(45deg)',
+                    transform: 'rotate(45deg)',
                     boxShadow: '0 0 6px rgba(245, 158, 11, 0.85)',
                     transition: 'transform 120ms ease',
                   }}
@@ -643,7 +578,7 @@ function TrackRow({
 }
 
 export function RecordingTimeline({
-  dayStartMs,
+  timeline,
   tracks,
   playheadMs,
   selectedRecordingIds,
@@ -654,7 +589,8 @@ export function RecordingTimeline({
   const { t } = useI18n();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const [view, setView] = useState<TimelineView>({ windowMs: DAY_MS, offsetMs: 0 });
+  const { dayStartMs, view, setView, windowStartMs, windowEndMs } = timeline;
+  const { windowMs, offsetMs } = view;
   const [dragging, setDragging] = useState(false);
   const [dragMs, setDragMs] = useState<number | null>(null);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
@@ -664,11 +600,7 @@ export function RecordingTimeline({
 
   useTimelineGestures(surfaceRef, viewRef, setView);
 
-  const windowMs = clamp(view.windowMs, MIN_WINDOW_MS, DAY_MS);
-  const maxOffsetMs = Math.max(0, DAY_MS - windowMs);
-  const clampedOffsetMs = clamp(view.offsetMs, 0, maxOffsetMs);
-  const windowStartMs = dayStartMs + clampedOffsetMs;
-  const windowEndMs = windowStartMs + windowMs;
+  const maxOffsetMs = DAY_MS - windowMs;
   const activePreset = findMatchingPreset(windowMs);
   const includeTickSeconds = windowMs < 2 * HOUR_MS;
 
@@ -694,14 +626,14 @@ export function RecordingTimeline({
   const majorTicks = useMemo(() => {
     const step = windowMs / MAJOR_TICK_COUNT;
     return Array.from({ length: MAJOR_TICK_COUNT + 1 }, (_, i) => {
-      const offset = clampedOffsetMs + i * step;
+      const offset = offsetMs + i * step;
       return {
         key: i,
         pct: (i / MAJOR_TICK_COUNT) * 100,
         label: formatTickLabel(dayStartMs, offset, includeTickSeconds),
       };
     });
-  }, [dayStartMs, clampedOffsetMs, windowMs, includeTickSeconds]);
+  }, [dayStartMs, offsetMs, windowMs, includeTickSeconds]);
 
   const minorTickPcts = useMemo(() => {
     const pcts: number[] = [];
@@ -797,11 +729,15 @@ export function RecordingTimeline({
         <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
           <Typography variant="subtitle2">{t('recordings.timelineTitle')}</Typography>
           <Stack direction="row" spacing={1.25} flexWrap="wrap" useFlexGap>
-            <LegendDotItem color="#00cfa8" label={t('recordings.legend.continuous')} />
+            <LegendDotItem color="#00b894" label={t('recordings.legend.continuous')} />
             <LegendDotItem color="#38bdf8" label={t('recordings.legend.event')} />
             <LegendDotItem color="#f87171" label={t('recordings.legend.recording')} />
             <LegendDotItem color="#fbbf24" label={t('recordings.legend.corrupted')} />
-            <LegendDotItem color="#fb923c" label={t('recordings.legend.events')} />
+            <LegendDotItem
+              shape="diamond"
+              color={EVENT_MARKER_COLOR}
+              label={t('recordings.legend.events')}
+            />
           </Stack>
         </Stack>
 
@@ -809,7 +745,7 @@ export function RecordingTimeline({
           <IconButton
             size="small"
             aria-label={t('recordings.panPrev')}
-            disabled={clampedOffsetMs <= 0}
+            disabled={offsetMs <= 0}
             onClick={() => handlePan(-1)}
             sx={{ minWidth: isMobile ? 38 : 30, minHeight: isMobile ? 38 : 30 }}
           >
@@ -861,7 +797,7 @@ export function RecordingTimeline({
           <IconButton
             size="small"
             aria-label={t('recordings.panNext')}
-            disabled={clampedOffsetMs >= maxOffsetMs}
+            disabled={offsetMs >= maxOffsetMs}
             onClick={() => handlePan(1)}
             sx={{ minWidth: isMobile ? 38 : 30, minHeight: isMobile ? 38 : 30 }}
           >
@@ -883,7 +819,7 @@ export function RecordingTimeline({
           ref={surfaceRef}
           data-testid="recording-timeline-bar"
           data-window-ms={Math.round(windowMs)}
-          data-offset-ms={Math.round(clampedOffsetMs)}
+          data-offset-ms={Math.round(offsetMs)}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishScrub}
@@ -915,16 +851,42 @@ export function RecordingTimeline({
             ))}
 
             <Stack spacing={0.75} sx={{ position: 'relative', zIndex: 2 }}>
-              {tracks.map((track) => (
-                <TrackRow
-                  key={track.cameraId}
-                  track={track}
-                  isMobile={isMobile}
-                  windowStartMs={windowStartMs}
-                  windowMs={windowMs}
-                  selectedRecordingIds={selectedRecordingIds}
-                  onSeekTimestamp={onSeekTimestamp}
-                />
+              {tracks.map((track, index) => (
+                <Box key={track.cameraId}>
+                  {tracks.length > 1 && (
+                    <Stack
+                      direction="row"
+                      spacing={0.75}
+                      alignItems="center"
+                      sx={{ px: 1, mb: 0.5 }}
+                    >
+                      <Box
+                        sx={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          flexShrink: 0,
+                          bgcolor: trackDotColor(track.recordings),
+                        }}
+                      />
+                      <Typography
+                        variant="caption"
+                        noWrap
+                        sx={{ color: '#e2f1ee', fontWeight: 600 }}
+                      >
+                        #{index + 1} {track.cameraName}
+                      </Typography>
+                    </Stack>
+                  )}
+                  <TrackRow
+                    track={track}
+                    isMobile={isMobile}
+                    windowStartMs={windowStartMs}
+                    windowMs={windowMs}
+                    selectedRecordingIds={selectedRecordingIds}
+                    onSeekTimestamp={onSeekTimestamp}
+                  />
+                </Box>
               ))}
             </Stack>
           </Box>

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Camera, RecordingSegment } from '../api/types';
@@ -6,8 +6,8 @@ import { LiveCameraTile } from '../components/LiveCameraTile';
 import { LiveStreamPlayer } from '../components/LiveStreamPlayer';
 import { CamerasPage } from '../pages/CamerasPage';
 import { RecordingsPage } from '../pages/RecordingsPage';
-import { RecordingTimeline } from '../pages/RecordingTimeline';
 import { mockLiveSockets } from './liveSockets';
+import { TestRecordingTimeline } from './TestRecordingTimeline';
 import { jsonResponse, renderWithProviders } from './testUtils';
 
 class MockEventSource {
@@ -177,17 +177,81 @@ describe('recording day boundaries, pagination and event markers', () => {
     );
   });
 
-  it('plays the in-day portion of an overnight recording and disables deletion while recording', async () => {
-    const active = recording('active', midnight + 3_600_000, 0);
+  function mockDayRecordings(recordings: RecordingSegment[]) {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/cameras') return jsonResponse({ cameras: [makeCamera('recording')] });
       if (url.startsWith('/api/v1/recordings')) {
-        return jsonResponse({ recordings: [active, overnight], total: 2 });
+        return jsonResponse({ recordings, total: recordings.length });
       }
       if (url.startsWith('/api/v1/events')) return jsonResponse({ events: [], total: 0 });
       return jsonResponse({}, 404);
     });
+  }
+
+  it('limits a delayed file close to 05:09:12–05:14:39 on the day view, list and player', async () => {
+    const start = new Date(2026, 11, 9, 5, 9, 12).getTime();
+    const clip = recording('disconnected', start, 327_000);
+    clip.ended_at = new Date(2026, 11, 9, 23, 47).toISOString();
+    mockDayRecordings([clip]);
+    const end = new Date(start + clip.duration_ms).toISOString();
+    renderWithProviders(
+      <RecordingsPage />,
+      `/recordings?camera_id=cam-1&date=2026-12-09&at=${end}`,
+    );
+
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    expect(tile).toHaveTextContent('No recording at 05:14:39');
+    expect(screen.getByText('05:09:12 – 05:14:39')).toBeInTheDocument();
+    const bar = screen.getByRole('button', { name: 'Play 05:09:12' });
+    expect(parseFloat(getComputedStyle(bar).width)).toBeCloseTo((327 / 86400) * 100, 5);
+    fireEvent.click(bar);
+    expect(tile.querySelector('video')).toBeInTheDocument();
+    expect(tile).toHaveTextContent('5:27');
+  });
+
+  it('lists only recordings overlapping the visible timeline as it zooms and pans', async () => {
+    const noon = midnight + 12 * 3_600_000;
+    const recordings = [-45, -20, -5, 20, 60].map((minutes) =>
+      recording(`rec-${minutes}`, noon + minutes * 60_000, 15 * 60_000),
+    );
+    mockDayRecordings(recordings);
+    renderWithProviders(
+      <RecordingsPage />,
+      `/recordings?camera_id=cam-1&date=2026-12-09&at=${new Date(noon).toISOString()}`,
+    );
+    const listedTimes = () =>
+      screen.queryAllByText(/ – /, { selector: 'td' }).map((cell) => cell.textContent);
+    const player = await screen.findByTestId('sync-player-tile-cam-1');
+    const timeline = within(screen.getByTestId('recordings-timeline-card'));
+    expect(listedTimes()).toHaveLength(5);
+
+    // [11:30, 12:30) excludes the clip ending at 11:30 and keeps the one crossing 12:30.
+    fireEvent.click(timeline.getByRole('button', { name: '1h' }));
+    expect(listedTimes()).toEqual([
+      '11:40:00 – 11:55:00',
+      '11:55:00 – 12:10:00',
+      '12:20:00 – 12:35:00',
+    ]);
+
+    // [12:00, 13:00) includes the clip crossing noon but excludes the one starting at 13:00.
+    const later = timeline.getByRole('button', { name: 'Pan timeline later' });
+    fireEvent.click(later);
+    expect(listedTimes()).toEqual(['11:55:00 – 12:10:00', '12:20:00 – 12:35:00']);
+    fireEvent.click(later);
+    expect(listedTimes()).toEqual(['12:20:00 – 12:35:00', '13:00:00 – 13:15:00']);
+    expect(player.querySelector('video')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/recordings/rec--5/stream'),
+    );
+
+    fireEvent.click(timeline.getByRole('button', { name: '24h' }));
+    expect(listedTimes()).toHaveLength(5);
+  });
+
+  it('plays the in-day portion of an overnight recording and disables deletion while recording', async () => {
+    const active = recording('active', midnight + 3_600_000, 0);
+    mockDayRecordings([active, overnight]);
 
     renderWithProviders(<RecordingsPage />, '/recordings?date=2026-12-09&recording_id=overnight');
     const tile = await screen.findByTestId('sync-player-tile-cam-1');
@@ -215,7 +279,7 @@ describe('recording day boundaries, pagination and event markers', () => {
     };
     const onSeek = vi.fn();
     renderWithProviders(
-      <RecordingTimeline
+      <TestRecordingTimeline
         dayStartMs={midnight}
         tracks={[
           { cameraId: 'cam-1', cameraName: 'Porch', recordings: [overnight], events: [event] },
@@ -301,7 +365,7 @@ describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker',
   it('supports trackpad pinch-zoom anchored at cursor and horizontal pan on RecordingTimeline', () => {
     const dayStart = new Date(2026, 11, 9, 0, 0, 0, 0).getTime();
     renderWithProviders(
-      <RecordingTimeline
+      <TestRecordingTimeline
         dayStartMs={dayStart}
         tracks={[{ cameraId: 'cam-1', cameraName: 'Front Porch', recordings: [], events: [] }]}
         playheadMs={dayStart + 12 * 3600_000}

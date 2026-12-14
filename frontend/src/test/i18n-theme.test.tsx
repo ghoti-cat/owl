@@ -9,7 +9,6 @@ import { ThemeLangControls } from '../components/ThemeLangControls';
 import { useI18n } from '../i18n/context';
 import { enMessages } from '../i18n/en';
 import { zhMessages } from '../i18n/zh';
-import { RecordingTimeline } from '../pages/RecordingTimeline';
 import { useThemeMode } from '../theme/context';
 import { createOwlTheme } from '../theme/palette';
 import {
@@ -20,6 +19,7 @@ import {
   gibStringToBytes,
   usageSeverityColor,
 } from '../utils/format';
+import { TestRecordingTimeline } from './TestRecordingTimeline';
 import { renderWithProviders } from './testUtils';
 
 function Probe() {
@@ -183,7 +183,7 @@ describe('i18n, MUI v6 colorSchemes, and shared UI primitives', () => {
     const onSeek = vi.fn();
 
     renderWithProviders(
-      <RecordingTimeline
+      <TestRecordingTimeline
         dayStartMs={dayStart}
         tracks={[{ cameraId: 'cam-1', cameraName: 'Gate', recordings: [], events: [] }]}
         playheadMs={dayStart + 3600_000}

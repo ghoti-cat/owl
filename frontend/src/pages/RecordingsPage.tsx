@@ -57,7 +57,9 @@ import {
   RecordingCameraSelector,
   type RecordingSyncMode,
 } from './recordings/RecordingCameraSelector';
-import { RecordingSyncPlayer, type SyncCameraSlot } from './RecordingSyncPlayer';
+import { segmentRange, useTimelineView, visibleSegmentRange } from './recordings/timeline';
+import { useRecordingPlayback } from './recordings/useRecordingPlayback';
+import { RecordingSyncPlayer } from './RecordingSyncPlayer';
 import { RecordingTimeline, type TimelineTrack } from './RecordingTimeline';
 
 const MAX_SYNC_CAMERAS = 4;
@@ -70,29 +72,6 @@ const STATUS_COLORS: Record<RecordingStatus, ChipProps['color']> = {
   completed: 'success',
   corrupted: 'warning',
 };
-
-function findSegmentCoveringMs(
-  sorted: RecordingSegment[],
-  targetMs: number,
-): { segment: RecordingSegment; seekSec: number } | null {
-  for (const seg of sorted) {
-    if (seg.status === 'corrupted') continue;
-    const startMs = Date.parse(seg.started_at);
-    if (Number.isNaN(startMs)) continue;
-    const hasEnded = Boolean(seg.ended_at);
-    const endMs = seg.ended_at
-      ? Date.parse(seg.ended_at)
-      : startMs + Math.max(seg.duration_ms, 15 * 60 * 1000);
-    if (Number.isNaN(endMs)) continue;
-    const inRange = hasEnded
-      ? targetMs >= startMs && targetMs < endMs
-      : targetMs >= startMs && targetMs <= endMs;
-    if (inRange) {
-      return { segment: seg, seekSec: (targetMs - startMs) / 1000 };
-    }
-  }
-  return null;
-}
 
 function pickInitialPlayheadMs(
   recordings: RecordingSegment[],
@@ -250,7 +229,7 @@ function RecordingSegmentTable({
                 )}
                 <TableCell sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                   {formatClock(seg.started_at)}
-                  {seg.ended_at ? ` – ${formatClock(seg.ended_at)}` : ''}
+                  {seg.ended_at ? ` – ${formatClock(segmentRange(seg).endMs)}` : ''}
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
                   <Chip
@@ -271,10 +250,10 @@ function RecordingSegmentTable({
                   </Stack>
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                  {formatDurationMs(seg.duration_ms)}
+                  {seg.duration_ms ? formatDurationMs(seg.duration_ms) : '—'}
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                  {formatBytes(seg.size_bytes)}
+                  {seg.size_bytes ? formatBytes(seg.size_bytes) : '—'}
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>{renderCodecInfo(seg)}</TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
@@ -359,7 +338,7 @@ function RecordingSegmentCards({
                     }}
                   >
                     {formatClock(seg.started_at)}
-                    {seg.ended_at ? ` – ${formatClock(seg.ended_at)}` : ''}
+                    {seg.ended_at ? ` – ${formatClock(segmentRange(seg).endMs)}` : ''}
                   </Typography>
                   <Stack
                     direction="row"
@@ -395,8 +374,8 @@ function RecordingSegmentCards({
                       {seg.camera_name || cameraNameOf(seg.camera_id)}
                     </Typography>
                   )}
-                  <MonoBadge value={formatDurationMs(seg.duration_ms)} />
-                  <MonoBadge value={formatBytes(seg.size_bytes)} />
+                  <MonoBadge value={seg.duration_ms ? formatDurationMs(seg.duration_ms) : '—'} />
+                  <MonoBadge value={seg.size_bytes ? formatBytes(seg.size_bytes) : '—'} />
                   {renderCodecInfo(seg)}
                 </Stack>
 
@@ -480,19 +459,17 @@ async function fetchDayRecordingsForCameras(
 function RecordingDateControls({
   dateStr,
   locale,
-  isMobile,
   onSelectDate,
 }: {
   dateStr: string;
   locale: 'en' | 'zh';
-  isMobile: boolean;
   onSelectDate: (nextDate: string) => void;
 }) {
   const { t } = useI18n();
   const todayStr = localDateInputValue();
   const parsedDate = dayjs(dateStr);
   const pickerValue = parsedDate.isValid() ? parsedDate : null;
-  const iconBtnSx = { minWidth: isMobile ? 38 : 32, minHeight: isMobile ? 38 : 32 };
+  const iconBtnSx = { width: 32, height: 40 };
 
   const shiftDate = (deltaDays: number) => {
     const base = parsedDate.isValid() ? parsedDate : dayjs();
@@ -502,11 +479,9 @@ function RecordingDateControls({
   return (
     <Stack
       direction="row"
-      spacing={0.75}
+      spacing={0.5}
       alignItems="center"
-      justifyContent={{ xs: 'space-between', sm: 'flex-start' }}
-      flexWrap="wrap"
-      useFlexGap
+      sx={{ width: { xs: '100%', sm: 'auto' } }}
     >
       <Tooltip title={t('recordings.prevDay')}>
         <IconButton
@@ -534,7 +509,7 @@ function RecordingDateControls({
           slotProps={{
             textField: {
               size: 'small',
-              sx: { width: { xs: 156, sm: 170 } },
+              sx: { width: 166, flexGrow: { xs: 1, sm: 0 } },
             },
           }}
         />
@@ -544,7 +519,7 @@ function RecordingDateControls({
         variant="outlined"
         onClick={() => onSelectDate(todayStr)}
         disabled={dateStr === todayStr}
-        sx={{ minWidth: 'auto', px: 1.25, minHeight: isMobile ? 38 : 32 }}
+        sx={{ minWidth: 'auto', px: 1.25, height: 40 }}
       >
         {t('recordings.today')}
       </Button>
@@ -582,12 +557,7 @@ export function RecordingsPage() {
   const [dateStr, setDateStr] = useState(paramDate || localDateInputValue());
   const [recordingsByCam, setRecordingsByCam] = useState<Record<string, RecordingSegment[]>>({});
   const [eventsByCam, setEventsByCam] = useState<Record<string, CameraEvent[]>>({});
-  const [playheadMs, setPlayheadMs] = useState<number | null>(null);
-  const [seekNonce, setSeekNonce] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [scrubbing, setScrubbing] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
-  const [autoAdvance, setAutoAdvance] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -622,6 +592,33 @@ export function RecordingsPage() {
 
   const { from, to, startMs } = useMemo(() => dayRangeIso(dateStr), [dateStr]);
   const endMs = Date.parse(to);
+  const timeline = useTimelineView(startMs);
+  const { windowStartMs, windowEndMs } = timeline;
+
+  const cameraNameOf = useCallback((camId: string) => findCameraName(cameras, camId), [cameras]);
+
+  const sourceTracks: TimelineTrack[] = useMemo(
+    () =>
+      selectedCameraIds.map((cid) => ({
+        cameraId: cid,
+        cameraName: cameraNameOf(cid),
+        recordings: recordingsByCam[cid] ?? [],
+        events: eventsByCam[cid] ?? [],
+      })),
+    [selectedCameraIds, cameraNameOf, recordingsByCam, eventsByCam],
+  );
+
+  const {
+    tracks,
+    recordings: allRecordings,
+    playheadMs,
+    setPlayheadMs,
+    seek,
+    resetPlayback,
+    setScrubbing,
+    player,
+  } = useRecordingPlayback(sourceTracks, startMs, endMs);
+  const syncSlots = player.slots;
 
   const loadDay = useCallback(
     async (signal?: AbortSignal, options?: { silent?: boolean }) => {
@@ -660,9 +657,7 @@ export function RecordingsPage() {
           );
           return initial === null ? null : Math.max(startMs, Math.min(initial, endMs - 1));
         });
-        if (!silent) {
-          setSeekNonce((n) => n + 1);
-        }
+        if (nextAt || nextRecId) resetPlayback();
         setError(null);
       } catch (err: unknown) {
         if (!signal?.aborted) {
@@ -674,7 +669,17 @@ export function RecordingsPage() {
         }
       }
     },
-    [selectedCameraIds, from, to, startMs, endMs, paramCameraId, paramAt],
+    [
+      selectedCameraIds,
+      from,
+      to,
+      startMs,
+      endMs,
+      paramCameraId,
+      paramAt,
+      setPlayheadMs,
+      resetPlayback,
+    ],
   );
 
   const triggerSilentRefresh = useCallback(() => {
@@ -726,40 +731,9 @@ export function RecordingsPage() {
     }, RECORDINGS_SSE_DEBOUNCE_MS);
   });
 
-  const cameraNameOf = useCallback((camId: string) => findCameraName(cameras, camId), [cameras]);
-
-  const tracks: TimelineTrack[] = useMemo(
-    () =>
-      selectedCameraIds.map((cid) => ({
-        cameraId: cid,
-        cameraName: cameraNameOf(cid),
-        recordings: recordingsByCam[cid] ?? [],
-        events: eventsByCam[cid] ?? [],
-      })),
-    [selectedCameraIds, cameraNameOf, recordingsByCam, eventsByCam],
-  );
-
-  const allRecordings = useMemo(() => {
-    const merged: RecordingSegment[] = [];
-    for (const cid of selectedCameraIds) {
-      merged.push(...(recordingsByCam[cid] ?? []));
-    }
-    return merged.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
-  }, [selectedCameraIds, recordingsByCam]);
-
-  const syncSlots: SyncCameraSlot[] = useMemo(
-    () =>
-      selectedCameraIds.map((cid) => {
-        const segs = recordingsByCam[cid] ?? [];
-        const match = playheadMs !== null ? findSegmentCoveringMs(segs, playheadMs) : null;
-        return {
-          cameraId: cid,
-          cameraName: cameraNameOf(cid),
-          segment: match?.segment ?? null,
-          seekSec: match?.seekSec ?? 0,
-        };
-      }),
-    [selectedCameraIds, recordingsByCam, playheadMs, cameraNameOf],
+  const visibleRecordings = useMemo(
+    () => allRecordings.filter((seg) => visibleSegmentRange(seg, windowStartMs, windowEndMs)),
+    [allRecordings, windowStartMs, windowEndMs],
   );
 
   const selectedRecordingIds = useMemo(() => {
@@ -799,40 +773,6 @@ export function RecordingsPage() {
     });
   };
 
-  const handleSeekTimestamp = (tsMs: number, seg?: RecordingSegment) => {
-    if (seg && seg.status === 'corrupted') return;
-    const firstFrame = seg ? Date.parse(seg.started_at) : startMs;
-    setPlayheadMs(Math.max(startMs, firstFrame, Math.min(tsMs, endMs - 1)));
-    setSeekNonce((n) => n + 1);
-  };
-
-  const handleSegmentEnded = (endedSeg: RecordingSegment) => {
-    if (!autoAdvance) return;
-    const endMs = endedSeg.ended_at
-      ? Date.parse(endedSeg.ended_at)
-      : Date.parse(endedSeg.started_at) + endedSeg.duration_ms;
-    if (Number.isNaN(endMs)) return;
-
-    const hasCoverageAtEnd = selectedCameraIds.some((cid) =>
-      Boolean(findSegmentCoveringMs(recordingsByCam[cid] ?? [], endMs)),
-    );
-    if (hasCoverageAtEnd) {
-      setPlayheadMs(endMs);
-      return;
-    }
-
-    const next = allRecordings.find(
-      (r) => r.status !== 'corrupted' && Date.parse(r.started_at) >= endMs,
-    );
-    if (next) {
-      const nextStart = Date.parse(next.started_at);
-      if (!Number.isNaN(nextStart)) {
-        setPlayheadMs(nextStart);
-        setSeekNonce((n) => n + 1);
-      }
-    }
-  };
-
   const deleteAction = useConfirmAction<RecordingSegment>(
     useCallback(
       async (target) => {
@@ -846,25 +786,25 @@ export function RecordingsPage() {
   );
 
   const showCameraCol = selectedCameraIds.length > 1;
-  const hasAnyActiveSegment = syncSlots.some((s) => s.segment !== null);
   const displayError = error || camerasError;
 
   const selectDate = (nextDate: string) => {
     if (!nextDate || nextDate === dateStr) return;
+    resetPlayback();
     setDateStr(nextDate);
     setPlayheadMs(null);
   };
 
   const compactCardSx = isMobile ? { p: 1.25, '&:last-child': { pb: 1.25 } } : undefined;
   const segmentListProps: SegmentListProps = {
-    recordings: allRecordings,
+    recordings: visibleRecordings,
     loading,
     showCameraCol,
     selectedRecordingIds,
     isAdmin,
     streamToken,
     cameraNameOf,
-    onSeekTimestamp: handleSeekTimestamp,
+    onSeekTimestamp: (ts, seg) => seek(ts, seg, true),
     onDelete: deleteAction.request,
   };
 
@@ -906,46 +846,36 @@ export function RecordingsPage() {
         <Stack spacing={isMobile ? 1.5 : 2}>
           <Card>
             <CardContent sx={compactCardSx}>
-              <Stack spacing={1.5}>
-                <RecordingCameraSelector
-                  cameras={cameras}
-                  selectedCameraIds={selectedCameraIds}
-                  syncMode={effectiveSyncMode}
-                  streamToken={streamToken}
-                  maxSyncCameras={MAX_SYNC_CAMERAS}
-                  onSyncModeChange={handleSyncModeChange}
-                  onSelectSingle={handleSelectSingleCamera}
-                  onToggleMulti={handleToggleMultiCamera}
-                  onAddToSync={handleAddToSync}
-                />
-
-                <RecordingDateControls
-                  dateStr={dateStr}
-                  locale={locale}
-                  isMobile={isMobile}
-                  onSelectDate={selectDate}
-                />
-              </Stack>
+              <RecordingCameraSelector
+                dateControls={
+                  <RecordingDateControls
+                    dateStr={dateStr}
+                    locale={locale}
+                    onSelectDate={selectDate}
+                  />
+                }
+                cameras={cameras}
+                selectedCameraIds={selectedCameraIds}
+                syncMode={effectiveSyncMode}
+                streamToken={streamToken}
+                maxSyncCameras={MAX_SYNC_CAMERAS}
+                onSyncModeChange={handleSyncModeChange}
+                onSelectSingle={handleSelectSingleCamera}
+                onToggleMulti={handleToggleMultiCamera}
+                onAddToSync={handleAddToSync}
+              />
             </CardContent>
           </Card>
 
           <Card data-testid="recordings-player-card">
             <CardContent sx={compactCardSx}>
-              {playheadMs !== null || hasAnyActiveSegment ? (
+              {playheadMs !== null ? (
                 <RecordingSyncPlayer
-                  slots={syncSlots}
-                  playheadMs={playheadMs}
-                  seekNonce={seekNonce}
-                  isPlaying={isPlaying}
+                  {...player}
                   speed={speed}
-                  autoAdvance={autoAdvance}
                   streamToken={streamToken}
-                  scrubbing={scrubbing}
-                  onTogglePlaying={() => setIsPlaying((p) => !p)}
                   onSpeedChange={setSpeed}
-                  onAutoAdvanceChange={setAutoAdvance}
-                  onAdvancePlayhead={setPlayheadMs}
-                  onSegmentEnded={handleSegmentEnded}
+                  onRefresh={triggerSilentRefresh}
                 />
               ) : (
                 <EmptyState message={t('recordings.selectPrompt')} />
@@ -956,11 +886,11 @@ export function RecordingsPage() {
           <Card data-testid="recordings-timeline-card">
             <CardContent sx={compactCardSx}>
               <RecordingTimeline
-                dayStartMs={startMs}
+                timeline={timeline}
                 tracks={tracks}
                 playheadMs={playheadMs}
                 selectedRecordingIds={selectedRecordingIds}
-                onSeekTimestamp={handleSeekTimestamp}
+                onSeekTimestamp={seek}
                 onScrubStart={() => setScrubbing(true)}
                 onScrubEnd={() => setScrubbing(false)}
               />

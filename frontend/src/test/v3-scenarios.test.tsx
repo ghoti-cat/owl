@@ -328,54 +328,37 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     });
   }, 15000);
 
-  it('supports 2x2 multi-camera synchronized playback, timeline drag-scrubbing, and 0.5x-8x speed sync', async () => {
-    const today = '2026-12-09';
-    const dayStart = new Date(2026, 11, 9, 0, 0, 0, 0).getTime();
-    const cam1Start = new Date(dayStart + 8 * 3600_000).toISOString();
-    const cam1End = new Date(dayStart + 8 * 3600_000 + 900_000).toISOString();
-    const cam2Start = new Date(dayStart + 8 * 3600_000).toISOString();
-    const cam2End = new Date(dayStart + 8 * 3600_000 + 900_000).toISOString();
-
-    const recsByCam: Record<string, RecordingSegment[]> = {
-      'cam-1': [
-        {
-          id: 'rec-c1-1',
-          camera_id: 'cam-1',
-          camera_name: 'Camera 1',
-          path: 'cam-1/080000.mp4',
-          trigger: 'continuous',
-          status: 'completed',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-          width: 1920,
-          height: 1080,
-          started_at: cam1Start,
-          ended_at: cam1End,
-          duration_ms: 900_000,
-          size_bytes: 30_000_000,
-          created_at: cam1Start,
-        },
-      ],
-      'cam-2': [
-        {
-          id: 'rec-c2-1',
-          camera_id: 'cam-2',
-          camera_name: 'Camera 2',
-          path: 'cam-2/080000.mp4',
-          trigger: 'continuous',
-          status: 'completed',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-          width: 1920,
-          height: 1080,
-          started_at: cam2Start,
-          ended_at: cam2End,
-          duration_ms: 900_000,
-          size_bytes: 28_000_000,
-          created_at: cam2Start,
-        },
-      ],
+  function playerSegment(
+    camera: number,
+    id: string,
+    minute = 0,
+    durationSec = 900,
+  ): RecordingSegment {
+    const start = new Date(2026, 11, 9, 8, minute);
+    return {
+      id,
+      camera_id: `cam-${camera}`,
+      camera_name: `Camera ${camera}`,
+      path: `cam-${camera}/${id}.mp4`,
+      trigger: 'continuous',
+      status: 'completed',
+      video_codec: 'h264',
+      audio_codec: 'aac',
+      width: 1920,
+      height: 1080,
+      started_at: start.toISOString(),
+      ended_at: new Date(start.getTime() + durationSec * 1000).toISOString(),
+      duration_ms: durationSec * 1000,
+      size_bytes: camera === 1 ? 30_000_000 : 28_000_000,
+      created_at: start.toISOString(),
     };
+  }
+
+  function renderRecordingPlayer(
+    first = [playerSegment(1, 'rec-c1-1')],
+    second = [playerSegment(2, 'rec-c2-1')],
+  ) {
+    const recsByCam: Record<string, RecordingSegment[]> = { 'cam-1': first, 'cam-2': second };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -395,7 +378,204 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     });
 
     const user = userEvent.setup({ delay: null });
-    renderWithProviders(<RecordingsPage />, `/recordings?camera_id=cam-1&date=${today}`);
+    const at = encodeURIComponent(first[0]!.started_at);
+    renderWithProviders(<RecordingsPage />, `/recordings?camera_id=cam-1&date=2026-12-09&at=${at}`);
+    return user;
+  }
+
+  function loadVideo(video: HTMLVideoElement, duration: number) {
+    Object.defineProperty(video, 'duration', { configurable: true, value: duration });
+    fireEvent.loadedMetadata(video);
+  }
+
+  function finishVideo(video: HTMLVideoElement) {
+    video.currentTime = video.duration;
+    Object.defineProperty(video, 'ended', { configurable: true, value: true });
+    fireEvent.timeUpdate(video);
+    fireEvent.pause(video);
+    fireEvent.ended(video);
+  }
+
+  it('keeps tile headers and shared pause state while adding and removing a second camera', async () => {
+    const user = renderRecordingPlayer();
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    const player = within(screen.getByTestId('recordings-player-card'));
+    const video = tile.querySelector('video')!;
+    const expectTile = (camera: number, size: string) => {
+      const current = screen.getByTestId(`sync-player-tile-cam-${camera}`);
+      const header = current.firstElementChild as HTMLElement;
+      const media = current.querySelector('video')!;
+      expect(media.controls).toBe(false);
+      expect(header).not.toContainElement(media);
+      expect(getComputedStyle(header).position).not.toBe('absolute');
+      expect(header).toHaveTextContent('08:00:00');
+      expect(header).toHaveTextContent('15:00');
+      expect(header).toHaveTextContent(size);
+      const link = within(header).getByRole('link', { name: /Download MP4/ });
+      expect(link).toHaveAttribute('download');
+      expect(link).toHaveAttribute(
+        'href',
+        `/api/v1/recordings/rec-c${camera}-1/stream?token=st_test_tok&download=true`,
+      );
+    };
+    const expectPaused = () => {
+      expect(screen.getByTestId('sync-player-tile-cam-1').querySelector('video')).toBe(video);
+      expect(video.currentTime).toBe(42.25);
+      expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:00:42');
+      expect(player.getByRole('button', { name: 'Resume playback' })).toBeEnabled();
+      expectTile(1, '28.6 MiB');
+    };
+
+    video.currentTime = 42.25;
+    fireEvent.timeUpdate(video);
+    const pause = player.getByRole('button', { name: 'Pause playback' });
+    const belowGrid = screen.getByTestId('recording-sync-grid').nextElementSibling;
+    expect(belowGrid?.firstElementChild).toContainElement(pause);
+    expect(belowGrid?.firstElementChild).toHaveTextContent('08:00:42');
+    video.pause = vi.fn();
+    video.play = vi.fn(() => Promise.resolve());
+    await user.click(pause);
+    expect(video.pause).toHaveBeenCalledOnce();
+    expectPaused();
+    expect(player.getAllByRole('link')).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    const second = await screen.findByTestId('sync-player-tile-cam-2');
+    await waitFor(() => expect(second.querySelector('video')?.currentTime).toBe(42.25));
+    expectPaused();
+    expectTile(2, '26.7 MiB');
+    expect(player.getAllByRole('link')).toHaveLength(2);
+
+    const peer = second.querySelector('video')!;
+    expect(peer.autoplay).toBe(false);
+    expect(video.play).not.toHaveBeenCalled();
+    peer.play = vi.fn(() => Promise.resolve());
+    peer.pause = vi.fn();
+    await user.click(player.getByRole('button', { name: 'Resume playback' }));
+    expect(video.play).toHaveBeenCalledOnce();
+    expect(peer.play).toHaveBeenCalledOnce();
+    await user.click(player.getByRole('button', { name: 'Pause playback' }));
+    expect(video.pause).toHaveBeenCalledTimes(2);
+    expect(peer.pause).toHaveBeenCalledOnce();
+
+    await user.click(screen.getByRole('button', { name: 'Single (1×1)' }));
+    expect(second).not.toBeInTheDocument();
+    expectPaused();
+    expect(video.play).toHaveBeenCalledOnce();
+    expect(player.getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('follows a playing peer during buffering and catches up the original camera before handing back the clock', async () => {
+    const user = renderRecordingPlayer();
+    const first = await screen.findByTestId('sync-player-tile-cam-1');
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    const second = await screen.findByTestId('sync-player-tile-cam-2');
+    const primary = first.querySelector('video')!;
+    const peer = second.querySelector('video')!;
+    const clock = screen.getByTestId('timeline-playhead-badge');
+    primary.currentTime = 5;
+    fireEvent.timeUpdate(primary);
+    fireEvent.waiting(primary);
+    peer.currentTime = 9;
+    fireEvent.timeUpdate(peer);
+    expect(clock).toHaveTextContent('08:00:09');
+    expect(primary.currentTime).toBe(5);
+
+    Object.defineProperty(primary, 'readyState', { configurable: true, value: 4 });
+    fireEvent.playing(primary);
+    expect(primary.currentTime).toBe(9);
+    primary.currentTime = 10;
+    fireEvent.timeUpdate(primary);
+    expect(clock).toHaveTextContent('08:00:10');
+  });
+
+  it('keeps one audio source and retries only the failed camera at the shared paused time', async () => {
+    const user = renderRecordingPlayer();
+    const first = await screen.findByTestId('sync-player-tile-cam-1');
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    const second = await screen.findByTestId('sync-player-tile-cam-2');
+    const primary = first.querySelector('video')!;
+    const peer = second.querySelector('video')!;
+    await user.click(within(first).getByRole('button', { name: 'Unmute audio' }));
+    expect(primary.muted).toBe(false);
+    await user.click(within(second).getByRole('button', { name: 'Unmute audio' }));
+    expect(primary.muted).toBe(true);
+    expect(peer.muted).toBe(false);
+
+    fireEvent.error(primary);
+    expect(first).toHaveTextContent('Unable to play this recording.');
+    peer.currentTime = 42.5;
+    fireEvent.timeUpdate(peer);
+    await user.click(screen.getByRole('button', { name: 'Pause playback' }));
+    await user.click(within(first).getByRole('button', { name: 'Retry' }));
+    expect(second.querySelector('video')).toBe(peer);
+    expect(first.querySelector('video')?.currentTime).toBe(42.5);
+    expect(screen.getByRole('button', { name: 'Resume playback' })).toBeEnabled();
+  });
+
+  it('reopens a growing MP4 at its old EOF without restarting it on a progress refresh', async () => {
+    const clip: RecordingSegment = {
+      ...playerSegment(1, 'growing', 0, 5),
+      status: 'recording',
+      ended_at: null,
+    };
+    const user = renderRecordingPlayer([clip]);
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    const video = tile.querySelector('video')!;
+    const original = video.src;
+    loadVideo(video, 6);
+    video.currentTime = 4.5;
+    fireEvent.timeUpdate(video);
+    clip.duration_ms = 10_000;
+    clip.size_bytes *= 2;
+    clip.status = 'completed';
+    clip.ended_at = new Date(Date.parse(clip.started_at) + clip.duration_ms).toISOString();
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(tile).toHaveTextContent('0:10'));
+    expect(video.src).toBe(original);
+    expect(video.currentTime).toBe(4.5);
+
+    finishVideo(video);
+    const reopened = tile.querySelector('video')!;
+    expect(reopened.src).not.toBe(original);
+    loadVideo(reopened, 10);
+    expect(reopened.currentTime).toBe(6);
+    expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
+  });
+
+  it('shows recording status until the active segment has duration and size', async () => {
+    const primary: RecordingSegment = {
+      ...playerSegment(1, 'active'),
+      status: 'recording',
+      ended_at: null,
+      duration_ms: 0,
+      size_bytes: 0,
+    };
+    const user = renderRecordingPlayer([primary]);
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    expect(within(tile).getByText('Recording')).toBeInTheDocument();
+    expect(within(tile).queryByText('0:00')).not.toBeInTheDocument();
+    expect(within(tile).queryByText('0 B')).not.toBeInTheDocument();
+
+    primary.duration_ms = 65_000;
+    primary.size_bytes = 2 * 1024 ** 2;
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(tile).toHaveTextContent('1:05'));
+    expect(tile).toHaveTextContent('2.0 MiB');
+
+    // Moving past the recorded 65 seconds must not show the rest of a planned 15-minute segment.
+    const timeline = within(screen.getByTestId('recordings-timeline-card'));
+    fireEvent.click(timeline.getByRole('button', { name: '15m' }));
+    const later = timeline.getByRole('button', { name: 'Pan timeline later' });
+    fireEvent.click(later);
+    expect(timeline.getByRole('button', { name: 'Play 08:00:00' })).toBeInTheDocument();
+    fireEvent.click(later);
+    expect(timeline.queryByRole('button', { name: 'Play 08:00:00' })).not.toBeInTheDocument();
+    expect(screen.getByText('No recordings in this time range.')).toBeInTheDocument();
+  });
+
+  it('supports 2x2 multi-camera synchronized playback, timeline drag-scrubbing, and 0.5x-8x speed sync', async () => {
+    const user = renderRecordingPlayer();
 
     expect(await screen.findByTestId('sync-player-tile-cam-1')).toBeInTheDocument();
 
@@ -714,96 +894,13 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
   });
 
   it('prevents self-seek stutter on timeupdate, advances cleanly across back-to-back segments, and preserves 2x2 continuity', async () => {
-    const today = '2026-12-09';
-    const dayStart = new Date(2026, 11, 9, 0, 0, 0, 0).getTime();
-    const t0 = new Date(dayStart + 8 * 3600_000).toISOString();
-    const t3m = new Date(dayStart + 8 * 3600_000 + 180_000).toISOString();
-    const t15m = new Date(dayStart + 8 * 3600_000 + 900_000).toISOString();
-    const t30m = new Date(dayStart + 8 * 3600_000 + 1800_000).toISOString();
-
-    const recsByCam: Record<string, RecordingSegment[]> = {
-      'cam-1': [
-        {
-          id: 'rec-c1-1',
-          camera_id: 'cam-1',
-          camera_name: 'Camera 1',
-          path: 'cam-1/080000.mp4',
-          trigger: 'continuous',
-          status: 'completed',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-          width: 1920,
-          height: 1080,
-          started_at: t0,
-          ended_at: t15m,
-          duration_ms: 900_000,
-          size_bytes: 30_000_000,
-          created_at: t0,
-        },
-        {
-          id: 'rec-c1-2',
-          camera_id: 'cam-1',
-          camera_name: 'Camera 1',
-          path: 'cam-1/081500.mp4',
-          trigger: 'continuous',
-          status: 'completed',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-          width: 1920,
-          height: 1080,
-          started_at: t15m,
-          ended_at: t30m,
-          duration_ms: 900_000,
-          size_bytes: 30_000_000,
-          created_at: t15m,
-        },
-      ],
-      'cam-2': [
-        {
-          id: 'rec-c2-short',
-          camera_id: 'cam-2',
-          camera_name: 'Camera 2',
-          path: 'cam-2/080000.mp4',
-          trigger: 'event',
-          status: 'completed',
-          video_codec: 'h264',
-          audio_codec: 'aac',
-          width: 1920,
-          height: 1080,
-          started_at: t0,
-          ended_at: t3m,
-          duration_ms: 180_000,
-          size_bytes: 6_000_000,
-          created_at: t0,
-        },
-      ],
-    };
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/cameras') {
-        return jsonResponse({ cameras: [makeCamera(1), makeCamera(2)] });
-      }
-      if (url.startsWith('/api/v1/recordings')) {
-        const parsed = new URL(url, 'http://localhost');
-        const cid = parsed.searchParams.get('camera_id') ?? '';
-        const list = recsByCam[cid] ?? [];
-        return jsonResponse({ recordings: list, total: list.length });
-      }
-      if (url.startsWith('/api/v1/events')) {
-        return jsonResponse({ events: [], total: 0 });
-      }
-      return jsonResponse({}, 404);
-    });
-
-    const user = userEvent.setup({ delay: null });
-    renderWithProviders(
-      <RecordingsPage />,
-      `/recordings?camera_id=cam-1&date=${today}&at=${encodeURIComponent(t0)}`,
+    const user = renderRecordingPlayer(
+      [playerSegment(1, 'rec-c1-1'), playerSegment(1, 'rec-c1-2', 15)],
+      [{ ...playerSegment(2, 'rec-c2-short', 0, 180), trigger: 'event' }],
     );
-
     const tile1 = await screen.findByTestId('sync-player-tile-cam-1');
     const video1 = tile1.querySelector('video')!;
+    loadVideo(video1, 900);
     expect(video1.getAttribute('src')).toContain('/api/v1/recordings/rec-c1-1/stream');
 
     // Track programmatic currentTime assignments during normal playback timeupdate ticks
@@ -825,28 +922,84 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     expect(currentTimeWrites).toHaveLength(0);
     expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:00:02');
 
-    // Add Camera 2 (short 3-minute event clip); ending Camera 2 at 08:03 must NOT yank Camera 1
+    // A slightly faster secondary camera must not seek or pause the primary.
     await user.click(screen.getByRole('button', { name: 'Sync (2×2)' }));
     await user.click(screen.getByRole('button', { name: 'Camera 2' }));
     const tile2 = await screen.findByTestId('sync-player-tile-cam-2');
     const video2 = tile2.querySelector('video')!;
     expect(video2.getAttribute('src')).toContain('/api/v1/recordings/rec-c2-short/stream');
 
-    fireEvent.ended(video2);
-    await waitFor(() => {
-      expect(within(tile2).getByText('No recording at 08:03:00')).toBeInTheDocument();
-    });
-    expect(
-      screen.getByTestId('sync-player-tile-cam-1').querySelector('video')?.getAttribute('src'),
-    ).toContain('/api/v1/recordings/rec-c1-1/stream');
+    loadVideo(video2, 180);
+    const autoNext = screen.getByLabelText('Auto-next');
+    await user.click(autoNext);
+    curTime = 179.9;
+    fireEvent.timeUpdate(video1);
+    currentTimeWrites.length = 0;
+    finishVideo(video2);
+    expect(tile1.querySelector('video')).toBe(video1);
+    expect(currentTimeWrites).toEqual([]);
+    curTime = 180.1;
+    fireEvent.timeUpdate(video1);
+    expect(tile2).toHaveTextContent('No recording at 08:03:00');
+    expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
 
-    // Back-to-back segment transition: ending rec-c1-1 (ended_at === rec-c1-2.started_at) advances to rec-c1-2
-    fireEvent.ended(screen.getByTestId('sync-player-tile-cam-1').querySelector('video')!);
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('sync-player-tile-cam-1').querySelector('video')?.getAttribute('src'),
-      ).toContain('/api/v1/recordings/rec-c1-2/stream');
-    });
+    await user.click(autoNext);
+    finishVideo(video1);
+    expect(tile1.querySelector('video')?.src).toContain('/recordings/rec-c1-2/stream');
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:15:00');
+  });
+
+  it('hands the clock to a surviving camera when the primary file is shorter than its metadata', async () => {
+    const user = renderRecordingPlayer(
+      [playerSegment(1, 'short'), playerSegment(1, 'after-gap', 20)],
+      [playerSegment(2, 'continuing', -1)],
+    );
+    const first = await screen.findByTestId('sync-player-tile-cam-1');
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    const second = await screen.findByTestId('sync-player-tile-cam-2');
+    const primary = first.querySelector('video')!;
+    const peer = second.querySelector('video')!;
+    loadVideo(primary, 120);
+    loadVideo(peer, 900);
+
+    // Camera 2 started one minute earlier, so its media clock is already at 03:00.
+    peer.currentTime = 180;
+    primary.currentTime = 119.9;
+    fireEvent.timeUpdate(primary);
+    finishVideo(primary);
+    expect(second.querySelector('video')).toBe(peer);
+    expect(peer.currentTime).toBe(180);
+    peer.currentTime = 181.25;
+    fireEvent.timeUpdate(peer);
+    expect(first).toHaveTextContent('No recording at 08:02:01');
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:02:01');
+    expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
+
+    // Once all cameras are out of footage, skip the gap from 08:14 to 08:20.
+    finishVideo(peer);
+    expect(first.querySelector('video')?.src).toContain('/recordings/after-gap/stream');
+    expect(second).toHaveTextContent('No recording at 08:20:00');
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:20:00');
+  });
+
+  it('stops at the actual duration with auto-next disabled until the shared control resumes', async () => {
+    const user = renderRecordingPlayer([
+      { ...playerSegment(1, 'short'), duration_ms: 180_000 },
+      playerSegment(1, 'next', 3),
+    ]);
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    const video = tile.querySelector('video')!;
+    loadVideo(video, 180);
+    await user.click(screen.getByLabelText('Auto-next'));
+    video.currentTime = 179.99;
+    fireEvent.timeUpdate(video);
+    finishVideo(video);
+    expect(tile.querySelector('video')).toBe(video);
+    expect(video.currentTime).toBeCloseTo(180, 2);
+    const resume = screen.getByRole('button', { name: 'Resume playback' });
+    await user.click(resume);
+    expect(tile.querySelector('video')?.src).toContain('/recordings/next/stream');
+    expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
   });
 
   it('sends PTZ stop if InTilePtzOverlay unmounts while a direction button is held', async () => {

@@ -20,10 +20,18 @@ const (
 	maxRecordingLimit     = 1000
 )
 
+// Older recordings could remain open during a camera outage. Use the media
+// end for those rows, preserving normal sub-second rotation boundaries.
+const recordingEndSQL = `CASE
+    WHEN r.status = 'completed' AND r.duration_ms > 0
+        AND r.ended_at - r.started_at > (r.duration_ms + 1000) * 1000000
+    THEN r.started_at + r.duration_ms * 1000000
+    ELSE r.ended_at END`
+
 const recordingSelectJoin = `SELECT
 	r.id, r.camera_id, c.name, r.path, r.trigger, r.status,
 	r.video_codec, r.audio_codec, r.width, r.height,
-	r.started_at, r.ended_at, r.duration_ms, r.size_bytes,
+	r.started_at, ` + recordingEndSQL + `, r.duration_ms, r.size_bytes,
 	(SELECT COUNT(*) FROM recording_backups rb WHERE rb.recording_id = r.id AND rb.status = 'succeeded'),
 	r.created_at
 FROM recordings r
@@ -320,7 +328,7 @@ func (s *Store) ListRecordings(ctx context.Context, f RecordingFilter) ([]Record
 		return []Recording{}, 0, nil
 	}
 	if hasFrom {
-		conds = append(conds, "COALESCE(r.ended_at, ?) > ?")
+		conds = append(conds, "COALESCE("+recordingEndSQL+", ?) > ?")
 		args = append(args, toNanos(s.now()), toNanos(*f.From))
 	}
 	if hasTo {
