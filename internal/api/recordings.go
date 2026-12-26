@@ -64,6 +64,12 @@ type storagePruneResponse struct {
 	ReclaimedBytes  int64 `json:"reclaimed_bytes"`
 }
 
+type recordingPlaybackDTO struct {
+	InitBytes int64  `json:"init_bytes"`
+	Offset    int64  `json:"offset"`
+	MimeCodec string `json:"mime_codec"`
+}
+
 type eventDTO struct {
 	ID          string                 `json:"id"`
 	CameraID    string                 `json:"camera_id"`
@@ -378,8 +384,33 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request, _ au
 	if err != nil {
 		return err
 	}
-	s.applyRecordingProgress(&rec)
-	writeJSON(w, http.StatusOK, rec)
+	query := r.URL.Query()
+	if !query.Has("at_ms") {
+		s.applyRecordingProgress(&rec)
+		writeJSON(w, http.StatusOK, rec)
+		return nil
+	}
+	atMS, err := strconv.ParseInt(query.Get("at_ms"), 10, 64)
+	if err != nil || atMS < 0 || len(query["at_ms"]) != 1 {
+		return badRequest("at_ms must be a non-negative integer")
+	}
+
+	var playback *recordingPlaybackDTO
+	if rec.Status == store.RecordingActive && s.hub != nil {
+		if info, ok := s.hub.RecordingPlayback(rec.CameraID, rec.ID, atMS); ok {
+			// Return the byte range and its bounds from the same recorder snapshot.
+			rec.DurationMS, rec.SizeBytes = info.DurationMS, info.SizeBytes
+			playback = &recordingPlaybackDTO{
+				InitBytes: info.InitBytes,
+				Offset:    info.Offset,
+				MimeCodec: info.MimeCodec,
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.Recording
+		Playback *recordingPlaybackDTO `json:"playback,omitempty"`
+	}{rec, playback})
 	return nil
 }
 

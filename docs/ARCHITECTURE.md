@@ -115,9 +115,9 @@ Configuration is loaded from `-config`, `OWL_CONFIG`, or `/etc/owl/owl.toml`. Un
    - Resolves role against `admin_emails` (case-insensitive) or `default_role`. Supports both `UserInfoURL` and JWT `id_token` payload fallback.
 3. **Scoped API Keys (`owl_` prefix)**:
    - Stored only as SHA-256 hashes in `api_keys` with roles `admin`, `viewer`, or `relay`.
-   - Accepted via `X-API-Key` or `Authorization: Bearer owl_...`, and for RTSP relay authentication.
+   - Accepted via `X-API-Key`, `Authorization: Bearer owl_...`, HTTP Basic Auth (`api:owl_...`), media query parameters (`?token=owl_...` or `?api_key=owl_...`), and RTSP relay authentication. HTTP Basic Auth also accepts active local user `username:password` credentials for Home Assistant / Homebridge / VLC / FFmpeg clients.
 4. **Short-Lived HMAC-SHA256 Stream Tokens**:
-   - Issued by `POST /api/v1/auth/stream-token` and verified via `?token=...` on browser media elements (`<video>`, `<img>`, MSE live streams, and recording downloads) without exposing long-lived session tokens in URLs.
+   - Issued by `POST /api/v1/auth/stream-token` and verified via `?token=...` on browser media elements (`<video>`, `<img>`, MSE live streams, and recording downloads) without exposing long-lived session tokens in URLs. Media endpoints also accept scoped `owl_` API keys via `?token=` for external integrations that do not send custom headers.
 
 ---
 
@@ -169,7 +169,7 @@ Opened with `modernc.org/sqlite` in WAL mode (`busy_timeout=5000`, `foreign_keys
 | `GET / POST /api/v1/cameras/:id/control/presets` | Viewer+ / Admin | List, goto, or save PTZ presets |
 | `POST /api/v1/cameras/:id/control/{privacy,led,night-vision,reboot}` | Admin | Tapo device controls (privacy pauses stream cleanly) |
 | `GET /api/v1/recordings` | Viewer+ | Paginated recording search by camera, status and overlap with the half-open interval `[from, to)` |
-| `GET /api/v1/recordings/:id` | Viewer+ | Fetches one recording segment's metadata |
+| `GET /api/v1/recordings/:id` | Viewer+ | Fetches segment metadata. For active recordings, optional `at_ms` requests the MP4 initialization length, seek offset and codecs for incremental Range playback |
 | `GET /api/v1/recordings/:id/stream` | Viewer+/Token | `http.ServeContent` Range-capable MP4 playback or attachment download |
 | `DELETE /api/v1/recordings/:id` | Admin | Deletes a finalized segment and its linked events. Active recordings return HTTP 409 |
 | `GET /api/v1/events` | Viewer+ | Paginated event search (`camera_id`, `type`, `source`, `label`, `has_snapshot`, `from`, `to`) |

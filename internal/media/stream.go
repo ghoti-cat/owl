@@ -1333,6 +1333,7 @@ func (p *streamPipeline) processAccessUnit(au rtsp.AccessUnit) (
 	meta = streamMeta{
 		videoCodec: p.videoCodec,
 		audioCodec: p.audioCodec,
+		mimeCodec:  p.mimeCodec,
 		width:      p.width,
 		height:     p.height,
 	}

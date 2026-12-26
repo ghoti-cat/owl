@@ -321,11 +321,18 @@ func (h *Hub) TriggerEventRecording(cameraID string, holdDuration time.Duration)
 // RecordingProgress returns the flushed video duration and total bytes written
 // only while the requested recording is the camera's active segment.
 func (h *Hub) RecordingProgress(cameraID, recordingID string) (durationMS, sizeBytes int64, ok bool) {
+	info, ok := h.RecordingPlayback(cameraID, recordingID, 0)
+	return info.DurationMS, info.SizeBytes, ok
+}
+
+// RecordingPlayback locates a decodable start at or before atMS in the active
+// segment. A zero duration means no video fragment has been flushed yet.
+func (h *Hub) RecordingPlayback(cameraID, recordingID string, atMS int64) (RecordingPlaybackInfo, bool) {
 	main, _, err := h.resolveStream(cameraID, "main")
 	if err != nil || main.recorder == nil {
-		return 0, 0, false
+		return RecordingPlaybackInfo{}, false
 	}
-	return main.recorder.progress(recordingID)
+	return main.recorder.playback(recordingID, atMS)
 }
 
 // Stats returns live runtime telemetry for the given camera ID.

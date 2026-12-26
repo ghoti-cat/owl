@@ -1283,7 +1283,7 @@ func TestEditModeProbeStoredCredentialFallback(t *testing.T) {
 	}
 
 	// 3. Changing host must NOT inherit stored credentials (prevent credential exfiltration).
-	closedLn, err := net.Listen("tcp", "127.0.0.2:0")
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen closed port: %v", err)
 	}
@@ -1293,7 +1293,7 @@ func TestEditModeProbeStoredCredentialFallback(t *testing.T) {
 	resp = env.doJSON(http.MethodPost, "/api/v1/cameras/probe", map[string]any{
 		"camera_id":  camID,
 		"protocol":   "tapo",
-		"host":       "127.0.0.2",
+		"host":       "localhost",
 		"onvif_port": closedPort,
 		"tapo_port":  closedPort,
 	}, env.adminHeaders())

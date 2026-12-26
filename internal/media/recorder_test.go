@@ -15,19 +15,26 @@ import (
 	"github.com/ghoti-cat/owl/internal/media/rtsp"
 )
 
-func TestRecordingProgressTracksOnlyFlushedMedia(t *testing.T) {
+func newRecordingTestHub(t *testing.T) (*Hub, *streamPipeline, *memoryCatalog) {
+	t.Helper()
 	cat := &memoryCatalog{}
 	hub, err := NewHub(cat, HubOptions{RecordingsDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = hub.Close() }()
+	t.Cleanup(func() { _ = hub.Close() })
 	const cameraID = "cam-progress"
 	hub.SyncCamera(CameraSpec{ID: cameraID, Mode: ModeContinuous, MainStreamURL: "mock://synthetic"})
 	main, _, err := hub.resolveStream(cameraID, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return hub, main, cat
+}
+
+func TestRecordingProgressTracksOnlyFlushedMedia(t *testing.T) {
+	hub, main, cat := newRecordingTestHub(t)
+	cameraID := main.cfg.cameraID
 	// Drive the pipeline synchronously so only keyframes trigger a flush.
 	gen := rtsp.NewSyntheticGenerator(25, 2, false)
 	next := func() { main.handleAccessUnit(t.Context(), gen.NextFrame().AccessUnit) }
@@ -69,6 +76,91 @@ func TestRecordingProgressTracksOnlyFlushedMedia(t *testing.T) {
 	}
 	check(cameraID, seg.ID, 0, 0, false)
 	check(cameraID, cat.started[1].ID, 0, initSize, true)
+}
+
+func TestRecordingPlaybackIndexesOnlyFlushedKeyframes(t *testing.T) {
+	hub, main, cat := newRecordingTestHub(t)
+	// Each GOP spans a full video fragment followed by a one-frame delta fragment.
+	const gopSize = maxPendingSamples + 1
+	const gopMS = gopSize * 40
+	gen := rtsp.NewSyntheticGenerator(25, gopSize, false)
+	emit := func(n int) {
+		for range n {
+			main.handleAccessUnit(t.Context(), gen.NextFrame().AccessUnit)
+		}
+	}
+	emit(1)
+	seg := cat.started[0]
+	lookup := func(atMS int64) RecordingPlaybackInfo {
+		t.Helper()
+		info, ok := hub.RecordingPlayback(seg.CameraID, seg.ID, atMS)
+		if !ok {
+			t.Fatalf("missing active recording at %dms", atMS)
+		}
+		return info
+	}
+	init := lookup(0)
+	if init.InitBytes <= 0 || init.SizeBytes != init.InitBytes || init.Offset != init.InitBytes || init.DurationMS != 0 || init.MimeCodec != "avc1.42E01E" {
+		t.Fatalf("unexpected init-only playback info: %+v", init)
+	}
+	if _, ok := hub.RecordingPlayback(seg.CameraID, "other", 0); ok {
+		t.Fatal("unrelated recording ID returned playback info")
+	}
+	emit(gopSize)
+	first := lookup(2 * gopMS)
+	if first.DurationMS != gopMS || first.SizeBytes <= init.SizeBytes || first.Offset != init.InitBytes {
+		t.Fatalf("delta fragment or pending keyframe indexed as a seek point: %+v", first)
+	}
+	emit(maxPendingSamples - 1)
+	second := lookup(gopMS)
+	if second.Offset != first.SizeBytes || second.SizeBytes <= first.SizeBytes || second.DurationMS != gopMS+maxPendingSamples*40 {
+		t.Fatalf("unexpected second GOP offset or bounds: %+v after %+v", second, first)
+	}
+	if lookup(gopMS-1).Offset != init.InitBytes || lookup(-1).Offset != init.InitBytes || lookup(10*gopMS).Offset != second.Offset {
+		t.Fatal("seek must start on the last available keyframe at or before the target")
+	}
+	data, err := os.ReadFile(seg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(data)) != second.SizeBytes {
+		t.Fatalf("file size %d, want %d", len(data), second.SizeBytes)
+	}
+	if tfdt, _ := extractFragmentTiming(t, data[second.Offset:]); tfdt != gopSize*3600 {
+		t.Fatalf("indexed fragment starts at %d ticks", tfdt)
+	}
+
+	main.recorder.segmentDuration = time.Nanosecond
+	emit(2)
+	if _, ok := hub.RecordingPlayback(seg.CameraID, seg.ID, gopMS); ok {
+		t.Fatal("rotated segment still returned playback info")
+	}
+	next, ok := hub.RecordingPlayback(seg.CameraID, cat.started[1].ID, gopMS)
+	if !ok || next != init {
+		t.Fatalf("old keyframe index survived rotation: %+v", next)
+	}
+}
+
+func TestRecordingPlaybackIncludesAudioPreroll(t *testing.T) {
+	hub, main, cat := newRecordingTestHub(t)
+	main.setAudioTrackLocked(16000, 1, nil)
+	gen := rtsp.NewSyntheticGenerator(25, 2, false)
+	var firstEnd int64
+	for i := range 7 {
+		main.handleAccessUnit(t.Context(), gen.NextFrame().AccessUnit)
+		main.handleAudioUnit(t.Context(), rtsp.AACAccessUnit{
+			PTS: uint64(i * 1024), Duration: 1024, Data: rtsp.SyntheticAACFrame, SampleRate: 16000, Channels: 1,
+		})
+		if i == 2 {
+			_, firstEnd, _ = hub.RecordingProgress(main.cfg.cameraID, cat.started[0].ID)
+		}
+	}
+	seg := cat.started[0]
+	// Seeking inside the third GOP must include the preceding video and AAC.
+	info, ok := hub.RecordingPlayback(seg.CameraID, seg.ID, 180)
+	if !ok || info.MimeCodec != "avc1.42E01E, mp4a.40.2" || info.DurationMS != 240 || info.Offset != firstEnd || firstEnd <= info.InitBytes {
+		t.Fatalf("unexpected audio preroll: %+v, first GOP ends at %d", info, firstEnd)
+	}
 }
 
 func TestRecorderFinalizesBeforeReconnect(t *testing.T) {

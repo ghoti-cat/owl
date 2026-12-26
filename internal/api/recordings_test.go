@@ -2,10 +2,13 @@ package api_test
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +16,17 @@ import (
 	"github.com/ghoti-cat/owl/internal/store"
 )
 
-func TestRecordingProgressInListAndDetail(t *testing.T) {
-	env := newTestEnv(t, nil, api.Options{})
+type recordingDetail struct {
+	store.Recording
+	Playback *struct {
+		InitBytes int64  `json:"init_bytes"`
+		Offset    int64  `json:"offset"`
+		MimeCodec string `json:"mime_codec"`
+	} `json:"playback"`
+}
+
+func activeRecording(t *testing.T, env *testEnv) store.Recording {
+	t.Helper()
 	resp := env.doJSON(http.MethodPost, "/api/v1/cameras", map[string]any{
 		"name": "Driveway", "mode": "continuous", "main_stream_url": "mock://driveway?fps=30&gop=3",
 	}, env.adminHeaders())
@@ -23,30 +35,34 @@ func TestRecordingProgressInListAndDetail(t *testing.T) {
 		t.Fatalf("create camera: status %d", resp.StatusCode)
 	}
 
-	var listed store.Recording
+	var listed recordingDetail
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
 		resp = env.doJSON(http.MethodGet, "/api/v1/recordings?camera_id="+cam.ID, nil, env.adminHeaders())
 		page := decodeBody[struct {
-			Recordings []store.Recording `json:"recordings"`
+			Recordings []recordingDetail `json:"recordings"`
 		}](t, resp)
 		if len(page.Recordings) == 1 {
 			listed = page.Recordings[0]
-			if listed.DurationMS > 0 && listed.SizeBytes > 0 {
-				break
+			// Wait for multiple 100 ms GOPs so a seek can skip the first one.
+			if listed.DurationMS >= 300 && listed.SizeBytes > 0 {
+				if listed.Status != store.RecordingActive || listed.EndedAt != nil || listed.Playback != nil {
+					t.Fatalf("unexpected active recording in list: %+v", listed)
+				}
+				return listed.Recording
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if listed.Status != store.RecordingActive || listed.EndedAt != nil || listed.DurationMS <= 0 || listed.SizeBytes <= 0 {
-		t.Fatalf("expected active recording progress in list: %+v", listed)
-	}
-	detail := func(id string) store.Recording {
-		t.Helper()
-		res := env.doJSON(http.MethodGet, "/api/v1/recordings/"+id, nil, env.adminHeaders())
-		return decodeBody[store.Recording](t, res)
-	}
-	got := detail(listed.ID)
-	if got.Status != store.RecordingActive || got.EndedAt != nil || got.DurationMS < listed.DurationMS || got.SizeBytes < listed.SizeBytes {
+	t.Fatalf("expected active recording progress in list: %+v", listed)
+	return store.Recording{}
+}
+
+func TestRecordingProgressInListAndDetail(t *testing.T) {
+	env := newTestEnv(t, nil, api.Options{})
+	listed := activeRecording(t, env)
+	res := env.doJSON(http.MethodGet, "/api/v1/recordings/"+listed.ID, nil, env.adminHeaders())
+	got := decodeBody[recordingDetail](t, res)
+	if got.Status != store.RecordingActive || got.EndedAt != nil || got.DurationMS < listed.DurationMS || got.SizeBytes < listed.SizeBytes || got.Playback != nil {
 		t.Fatalf("active recording detail regressed: list=%+v detail=%+v", listed, got)
 	}
 	saved, err := env.store.GetRecording(t.Context(), listed.ID)
@@ -61,7 +77,7 @@ func TestRecordingProgressInListAndDetail(t *testing.T) {
 	// A stale or finalized segment on the same camera must keep its own values.
 	for _, status := range []string{store.RecordingActive, store.RecordingCompleted} {
 		other := store.Recording{
-			CameraID: cam.ID, Status: status, Path: filepath.Join(env.cfg.Storage.RecordingsDir, status+".mp4"),
+			CameraID: listed.CameraID, Status: status, Path: filepath.Join(env.cfg.Storage.RecordingsDir, status+".mp4"),
 			StartedAt: listed.StartedAt.Add(-time.Hour), DurationMS: 1234, SizeBytes: 5678,
 		}
 		if status == store.RecordingCompleted {
@@ -71,13 +87,55 @@ func TestRecordingProgressInListAndDetail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		row := detail(other.ID)
-		if row.Status != status || row.DurationMS != other.DurationMS || row.SizeBytes != other.SizeBytes {
-			t.Fatalf("unexpected progress on %s segment: %+v", status, row)
+		for _, query := range []string{"", "?at_ms=0"} {
+			res := env.doJSON(http.MethodGet, "/api/v1/recordings/"+other.ID+query, nil, env.adminHeaders())
+			row := decodeBody[recordingDetail](t, res)
+			if row.ID != other.ID || row.Status != status || row.Playback != nil ||
+				row.DurationMS != other.DurationMS || row.SizeBytes != other.SizeBytes {
+				t.Fatalf("unexpected progress on %s segment: %+v", status, row)
+			}
+			if other.EndedAt != nil && (row.EndedAt == nil || !row.EndedAt.Equal(*other.EndedAt)) {
+				t.Fatalf("unexpected end time: got %v, want %v", row.EndedAt, other.EndedAt)
+			}
 		}
-		if other.EndedAt != nil && (row.EndedAt == nil || !row.EndedAt.Equal(*other.EndedAt)) {
-			t.Fatalf("unexpected end time: got %v, want %v", row.EndedAt, other.EndedAt)
+	}
+}
+
+func TestActiveRecordingPlaybackRanges(t *testing.T) {
+	env := newTestEnv(t, nil, api.Options{})
+	rec := activeRecording(t, env)
+	path := "/api/v1/recordings/" + rec.ID
+	for _, value := range []string{"", "-1", "1.2", "9223372036854775808", "0&at_ms=1"} {
+		res := env.doJSON(http.MethodGet, path+"?at_ms="+value, nil, env.adminHeaders())
+		assertErrorCode(t, res, http.StatusBadRequest, "bad_request")
+	}
+
+	checkRange := func(start, end int64, box string) {
+		t.Helper()
+		headers := env.adminHeaders()
+		headers["Range"] = fmt.Sprintf("bytes=%d-%d", start, end-1)
+		res := env.doJSON(http.MethodGet, path+"/stream", nil, headers)
+		data, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusPartialContent || int64(len(data)) != end-start || len(data) < 8 || string(data[4:8]) != box {
+			t.Fatalf("expected %s at %s, got status=%d bytes=%d err=%v", box, headers["Range"], res.StatusCode, len(data), err)
 		}
+	}
+	for _, atMS := range []int64{0, rec.DurationMS - 1} {
+		res := env.doJSON(http.MethodGet, fmt.Sprintf("%s?at_ms=%d", path, atMS), nil, env.adminHeaders())
+		row := decodeBody[recordingDetail](t, res)
+		if row.ID != rec.ID || row.Status != store.RecordingActive || row.DurationMS < rec.DurationMS || row.SizeBytes < rec.SizeBytes {
+			t.Fatalf("invalid active recording detail: %+v", row)
+		}
+		p := row.Playback
+		if p == nil || !strings.HasPrefix(p.MimeCodec, "avc1.") || p.InitBytes <= 0 || p.Offset >= row.SizeBytes {
+			t.Fatalf("invalid playback metadata at %d ms: %+v", atMS, p)
+		}
+		if (atMS == 0 && p.Offset != p.InitBytes) || (atMS > 0 && p.Offset <= p.InitBytes) {
+			t.Fatalf("unexpected fragment offset at %d ms: %+v", atMS, p)
+		}
+		checkRange(0, p.InitBytes, "ftyp")
+		checkRange(p.Offset, row.SizeBytes, "moof")
 	}
 }
 

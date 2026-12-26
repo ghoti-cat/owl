@@ -435,6 +435,9 @@ func (s *Server) handle(pattern string, level access, h handlerFunc) {
 func (s *Server) handleMedia(pattern string, level access, h func(w http.ResponseWriter, r *http.Request) error) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if err := s.authenticateMedia(r, level); err != nil {
+			if shouldChallengeBasicAuth(r, err) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="Owl"`)
+			}
 			writeErr(w, err)
 			return
 		}
@@ -442,6 +445,21 @@ func (s *Server) handleMedia(pattern string, level access, h func(w http.Respons
 			writeErr(w, err)
 		}
 	})
+}
+
+func shouldChallengeBasicAuth(r *http.Request, err error) bool {
+	apiErr, ok := errors.AsType[*apiError](err)
+	if !ok || apiErr.status != http.StatusUnauthorized {
+		return false
+	}
+	if r.URL.Path == "/api/v1/updates" || r.Header.Get("X-Requested-With") != "" {
+		return false
+	}
+	if sessionCookieToken(r) != "" {
+		return false
+	}
+	q := r.URL.Query()
+	return strings.TrimSpace(q.Get("token")) == "" && strings.TrimSpace(q.Get("api_key")) == ""
 }
 
 func roleAllowed(level access, role string) bool {
@@ -472,7 +490,18 @@ func (s *Server) authenticate(r *http.Request) (authIdentity, error) {
 		firstErr = err
 	}
 
-	// 2. X-API-Key: <key>
+	// 2. Authorization: Basic <base64> (API key in password/username, or local user credentials)
+	if user, pass, ok := r.BasicAuth(); ok {
+		id, err := s.authByBasic(r, user, pass)
+		if err == nil {
+			return id, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	// 3. X-API-Key: <key>
 	if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
 		id, err := s.authByAPIKey(ctx, apiKey)
 		if err == nil {
@@ -483,7 +512,7 @@ func (s *Server) authenticate(r *http.Request) (authIdentity, error) {
 		}
 	}
 
-	// 3. Cookie: owl_session (also acts as fallback when a stale browser Authorization header fails)
+	// 4. Cookie: owl_session (also acts as fallback when a stale browser Authorization header fails)
 	if tok := sessionCookieToken(r); tok != "" {
 		id, err := s.authBySession(ctx, tok)
 		if err == nil {
@@ -498,6 +527,47 @@ func (s *Server) authenticate(r *http.Request) (authIdentity, error) {
 		return authIdentity{}, firstErr
 	}
 	return authIdentity{}, unauthorized("missing authentication credentials")
+}
+
+func (s *Server) authByBasic(r *http.Request, user, pass string) (authIdentity, error) {
+	ctx := r.Context()
+	trimmedUser := strings.TrimSpace(user)
+	trimmedPass := strings.TrimSpace(pass)
+
+	if store.IsAPIKeyToken(trimmedPass) {
+		return s.authByAPIKey(ctx, trimmedPass)
+	}
+	if pass == "" && store.IsAPIKeyToken(trimmedUser) {
+		return s.authByAPIKey(ctx, trimmedUser)
+	}
+	if trimmedUser == "" || pass == "" {
+		return authIdentity{}, unauthorized("invalid basic authentication credentials")
+	}
+
+	lim := s.loginLimiterFor(r)
+	if lim != nil && lim.Tokens() < 1 {
+		return authIdentity{}, tooManyRequests("too many login attempts; please try again later")
+	}
+	acct, err := s.store.GetUserByUsername(ctx, trimmedUser)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			if lim != nil {
+				lim.Allow()
+			}
+			return authIdentity{}, unauthorized("invalid username or password")
+		}
+		return authIdentity{}, err
+	}
+	if acct.AuthProvider != store.ProviderLocal || !auth.VerifyPassword(pass, acct.PasswordHash) {
+		if lim != nil {
+			lim.Allow()
+		}
+		return authIdentity{}, unauthorized("invalid username or password")
+	}
+	if acct.Disabled {
+		return authIdentity{}, unauthorized("account is disabled")
+	}
+	return authIdentity{principal: principalFromUser(acct)}, nil
 }
 
 func bearerToken(r *http.Request) string {
@@ -526,19 +596,35 @@ func (s *Server) authByBearer(ctx context.Context, tok string) (authIdentity, er
 func (s *Server) authenticateMedia(r *http.Request, level access) error {
 	var tokenErr error
 	var scopeForbidden bool
-	if qTok := strings.TrimSpace(r.URL.Query().Get("token")); qTok != "" {
-		_, err := s.tokens.Verify(qTok, "media")
-		if err == nil {
-			return nil
-		}
-		_, liveErr := s.tokens.Verify(qTok, "media:live")
-		if liveErr == nil {
-			if level == accessAny {
+	q := r.URL.Query()
+	qTok := strings.TrimSpace(q.Get("token"))
+	if qTok == "" {
+		qTok = strings.TrimSpace(q.Get("api_key"))
+	}
+	if qTok != "" {
+		if store.IsAPIKeyToken(qTok) {
+			id, err := s.authByAPIKey(r.Context(), qTok)
+			if err == nil {
+				if !roleAllowed(level, id.principal.Role) {
+					return forbidden("insufficient permissions for media access")
+				}
 				return nil
 			}
-			scopeForbidden = true
-		} else {
 			tokenErr = err
+		} else {
+			_, err := s.tokens.Verify(qTok, "media")
+			if err == nil {
+				return nil
+			}
+			_, liveErr := s.tokens.Verify(qTok, "media:live")
+			if liveErr == nil {
+				if level == accessAny {
+					return nil
+				}
+				scopeForbidden = true
+			} else {
+				tokenErr = err
+			}
 		}
 	}
 	id, err := s.authenticate(r)

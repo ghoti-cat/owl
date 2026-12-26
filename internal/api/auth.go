@@ -218,9 +218,9 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, e
 	})
 }
 
-func (s *Server) allowLogin(r *http.Request) bool {
+func (s *Server) loginLimiterFor(r *http.Request) *rate.Limiter {
 	if s.loginLimiters == nil {
-		return true
+		return nil
 	}
 	ip := loginClientIP(r)
 	s.loginRateMu.Lock()
@@ -230,7 +230,12 @@ func (s *Server) allowLogin(r *http.Request) bool {
 		s.loginLimiters.Add(ip, lim)
 	}
 	s.loginRateMu.Unlock()
-	return lim.Allow()
+	return lim
+}
+
+func (s *Server) allowLogin(r *http.Request) bool {
+	lim := s.loginLimiterFor(r)
+	return lim == nil || lim.Allow()
 }
 
 func loginClientIP(r *http.Request) string {

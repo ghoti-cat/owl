@@ -639,7 +639,9 @@ func TestCamerasDefaultsRedactionAndMaskedURLPreservation(t *testing.T) {
 		t.Fatalf("expected has_password & has_tapo_password true")
 	}
 	relayURLs, _ := tapoCam["relay_urls"].(map[string]any)
-	if !strings.Contains(fmt.Sprint(relayURLs["rtsp_main"]), "/driveway-tapo/main") {
+	if !strings.Contains(fmt.Sprint(relayURLs["rtsp_main"]), "rtsp://api:<API_KEY>@") ||
+		!strings.Contains(fmt.Sprint(relayURLs["rtsp_main"]), "/driveway-tapo/main") ||
+		!strings.Contains(fmt.Sprint(relayURLs["snapshot"]), "/api/v1/cameras/driveway-tapo/snapshot.jpg") {
 		t.Fatalf("unexpected relay_urls: %+v", relayURLs)
 	}
 
@@ -1925,5 +1927,175 @@ func TestUpdatesSSERealTimePush(t *testing.T) {
 	line, err := bufio.NewReader(bearerResp.Body).ReadString('\n')
 	if err != nil || !strings.Contains(line, `"topic":"ready"`) {
 		t.Fatalf("Bearer SSE first line = %q (err=%v), want ready event", line, err)
+	}
+}
+
+func TestHTTPBasicAndQueryAPIKeyMediaAuth(t *testing.T) {
+	env := newTestEnv(t, nil, api.Options{})
+
+	// Create a synthetic mock camera.
+	createResp := env.doJSON(http.MethodPost, "/api/v1/cameras", map[string]any{
+		"name":            "Cat Room",
+		"protocol":        "rtsp",
+		"mode":            "continuous",
+		"main_stream_url": "mock://synthetic?fps=15&gop=5",
+	}, env.adminHeaders())
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create camera status = %d", createResp.StatusCode)
+	}
+	cam := decodeBody[struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+	}](t, createResp)
+
+	// Create a relay API key, a viewer API key, and a local viewer user.
+	relayKeyResp := env.doJSON(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name": "ha-relay",
+		"role": "relay",
+	}, env.adminHeaders())
+	if relayKeyResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create relay key status = %d", relayKeyResp.StatusCode)
+	}
+	relayKey := decodeBody[struct {
+		RawKey string `json:"raw_key"`
+	}](t, relayKeyResp).RawKey
+
+	viewerKeyResp := env.doJSON(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name": "ha-viewer",
+		"role": "viewer",
+	}, env.adminHeaders())
+	if viewerKeyResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create viewer key status = %d", viewerKeyResp.StatusCode)
+	}
+	viewerKey := decodeBody[struct {
+		RawKey string `json:"raw_key"`
+	}](t, viewerKeyResp).RawKey
+
+	userResp := env.doJSON(http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "homebridge",
+		"password": "HomebridgePassword1!",
+		"role":     "viewer",
+	}, env.adminHeaders())
+	if userResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create local user status = %d", userResp.StatusCode)
+	}
+	_ = userResp.Body.Close()
+
+	// Seed a dummy recording row to verify RBAC across media endpoints.
+	recPath := filepath.Join(env.cfg.Storage.RecordingsDir, "dummy.mp4")
+	if err := os.WriteFile(recPath, []byte("ftypisom"), 0o640); err != nil {
+		t.Fatalf("write dummy recording: %v", err)
+	}
+	rec, err := env.store.CreateRecordingSegment(t.Context(), store.Recording{
+		CameraID:  cam.ID,
+		Path:      recPath,
+		Status:    store.RecordingCompleted,
+		StartedAt: time.Now().UTC().Add(-time.Minute),
+		SizeBytes: 8,
+	})
+	if err != nil {
+		t.Fatalf("seed recording: %v", err)
+	}
+
+	snapPath := "/api/v1/cameras/" + cam.Slug + "/snapshot.jpg"
+	recStreamPath := "/api/v1/recordings/" + rec.ID + "/stream"
+
+	// 1. Unauthenticated external probe on media endpoint emits WWW-Authenticate: Basic challenge,
+	// whereas JSON /api/v1/auth/me does NOT emit WWW-Authenticate (avoiding browser modal popups).
+	unauthSnap, err := http.Get(env.httpServer.URL + snapPath)
+	if err != nil {
+		t.Fatalf("GET unauth snapshot: %v", err)
+	}
+	_ = unauthSnap.Body.Close()
+	if unauthSnap.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth snapshot status = %d, want 401", unauthSnap.StatusCode)
+	}
+	if got := unauthSnap.Header.Get("WWW-Authenticate"); !strings.Contains(got, "Basic") {
+		t.Fatalf("expected WWW-Authenticate Basic challenge on media endpoint, got %q", got)
+	}
+
+	unauthMe, err := http.Get(env.httpServer.URL + "/api/v1/auth/me")
+	if err != nil {
+		t.Fatalf("GET unauth /auth/me: %v", err)
+	}
+	_ = unauthMe.Body.Close()
+	if got := unauthMe.Header.Get("WWW-Authenticate"); got != "" {
+		t.Fatalf("unexpected WWW-Authenticate on /api/v1/auth/me: %q", got)
+	}
+
+	// 2. HTTP Basic Auth with api:<API_KEY> works on both snapshot.jpg and JSON API endpoints.
+	doBasic := func(path, user, pass string) *http.Response {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, env.httpServer.URL+path, nil)
+		if reqErr != nil {
+			t.Fatalf("new request: %v", reqErr)
+		}
+		req.SetBasicAuth(user, pass)
+		res, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("do request %s: %v", path, doErr)
+		}
+		return res
+	}
+
+	res := doBasic(snapPath, "api", relayKey)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("Basic api:<relayKey> snapshot status = %d, want 200", res.StatusCode)
+	}
+
+	res = doBasic(recStreamPath, "api", relayKey)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Basic api:<relayKey> recording stream status = %d, want 403", res.StatusCode)
+	}
+
+	res = doBasic("/api/v1/events?camera_id="+cam.Slug, "api", viewerKey)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("Basic api:<viewerKey> /events status = %d, want 200", res.StatusCode)
+	}
+
+	// 3. HTTP Basic Auth with local username:password works and rejects wrong passwords.
+	res = doBasic(snapPath, "homebridge", "HomebridgePassword1!")
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("Basic local user snapshot status = %d, want 200", res.StatusCode)
+	}
+
+	res = doBasic(snapPath, "homebridge", "WrongPass!")
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("Basic wrong password status = %d, want 401", res.StatusCode)
+	}
+
+	// 4. Long-lived API key in ?token=<API_KEY> and ?api_key=<API_KEY> works with RBAC enforcement.
+	for _, queryParam := range []string{"?token=" + url.QueryEscape(relayKey), "?api_key=" + url.QueryEscape(relayKey)} {
+		qRes, qErr := http.Get(env.httpServer.URL + snapPath + queryParam)
+		if qErr != nil {
+			t.Fatalf("GET snapshot%s: %v", queryParam, qErr)
+		}
+		_ = qRes.Body.Close()
+		if qRes.StatusCode != http.StatusOK {
+			t.Fatalf("snapshot%s status = %d, want 200", queryParam, qRes.StatusCode)
+		}
+	}
+
+	forbidRes, err := http.Get(env.httpServer.URL + recStreamPath + "?token=" + url.QueryEscape(relayKey))
+	if err != nil {
+		t.Fatalf("GET recording with relay ?token: %v", err)
+	}
+	_ = forbidRes.Body.Close()
+	if forbidRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("recording stream with relay ?token status = %d, want 403", forbidRes.StatusCode)
+	}
+
+	allowRecRes, err := http.Get(env.httpServer.URL + recStreamPath + "?token=" + url.QueryEscape(viewerKey))
+	if err != nil {
+		t.Fatalf("GET recording with viewer ?token: %v", err)
+	}
+	_ = allowRecRes.Body.Close()
+	if allowRecRes.StatusCode != http.StatusOK {
+		t.Fatalf("recording stream with viewer ?token status = %d, want 200", allowRecRes.StatusCode)
 	}
 }

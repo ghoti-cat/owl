@@ -203,3 +203,47 @@ func TestSanitizeONVIFEventTime(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildCameraInputAndUpdateProtocolDefaults(t *testing.T) {
+	in := buildCameraInput(cameraCreateRequest{
+		Name:          "Garage Tapo",
+		Protocol:      store.ProtocolTapo,
+		MainStreamURL: "rtsp://localuser:LocalPass9@192.0.2.88:554/stream1",
+	})
+	if in.Host != "192.0.2.88" || in.Username != "localuser" || in.Password != "LocalPass9" {
+		t.Fatalf("unexpected extracted credentials/host: host=%q user=%q pass=%q", in.Host, in.Username, in.Password)
+	}
+	if in.ONVIFPort != 2020 || in.TapoPort != 443 {
+		t.Fatalf("unexpected tapo ports: onvif=%d tapo=%d", in.ONVIFPort, in.TapoPort)
+	}
+	if in.SubStreamURL != "rtsp://localuser:LocalPass9@192.0.2.88:554/stream2" {
+		t.Fatalf("unexpected derived sub stream: %q", in.SubStreamURL)
+	}
+
+	existing := store.Camera{
+		ID:            "cam-1",
+		Name:          "Porch",
+		Protocol:      store.ProtocolRTSP,
+		ONVIFPort:     80,
+		MainStreamURL: "rtsp://camadmin:Secret88@192.0.2.99:554/stream1",
+	}
+	tapoProto := store.ProtocolTapo
+	upd := buildCameraUpdate(existing, cameraUpdateRequest{
+		Protocol: &tapoProto,
+	})
+	if upd.Host == nil || *upd.Host != "192.0.2.99" {
+		t.Fatalf("expected extracted host 192.0.2.99, got %v", upd.Host)
+	}
+	if upd.Username == nil || *upd.Username != "camadmin" {
+		t.Fatalf("expected extracted username camadmin, got %v", upd.Username)
+	}
+	if upd.Password == nil || *upd.Password != "Secret88" {
+		t.Fatalf("expected extracted password, got %v", upd.Password)
+	}
+	if upd.ONVIFPort == nil || *upd.ONVIFPort != 2020 {
+		t.Fatalf("expected default Tapo ONVIF port 2020, got %v", upd.ONVIFPort)
+	}
+	if upd.SubStreamURL == nil || *upd.SubStreamURL != "rtsp://camadmin:Secret88@192.0.2.99:554/stream2" {
+		t.Fatalf("expected derived Tapo sub stream, got %v", upd.SubStreamURL)
+	}
+}

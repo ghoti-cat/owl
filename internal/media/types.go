@@ -84,6 +84,16 @@ type SegmentRecord struct {
 	SizeBytes  int64
 }
 
+// RecordingPlaybackInfo describes the init segment and a decodable byte range
+// [Offset, SizeBytes) of the active recording. DurationMS excludes buffered video.
+type RecordingPlaybackInfo struct {
+	InitBytes  int64
+	Offset     int64
+	DurationMS int64
+	SizeBytes  int64
+	MimeCodec  string
+}
+
 // Catalog persists recording segment lifecycle transitions (implemented by internal/store).
 type Catalog interface {
 	OnSegmentStarted(ctx context.Context, seg SegmentRecord) error

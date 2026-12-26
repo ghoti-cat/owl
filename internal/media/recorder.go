@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -37,8 +38,14 @@ type segmentFile interface {
 type streamMeta struct {
 	videoCodec string
 	audioCodec string
+	mimeCodec  string
 	width      int
 	height     int
+}
+
+type recordingKeyframe struct {
+	timeMS int64
+	offset int64
 }
 
 // segmentRecorder writes crash-safe fragmented MP4 segments and rotates on keyframes.
@@ -60,6 +67,8 @@ type segmentRecorder struct {
 	file           segmentFile
 	writtenBytes   int64
 	initData       []byte
+	mimeCodec      string
+	keyframes      []recordingKeyframe
 	seq            uint32
 	hasBasePTS     bool
 	basePTS        uint64
@@ -295,13 +304,31 @@ func (r *segmentRecorder) Active() bool {
 	return r.active
 }
 
-func (r *segmentRecorder) progress(recordingID string) (durationMS, sizeBytes int64, ok bool) {
+func (r *segmentRecorder) playback(recordingID string, atMS int64) (RecordingPlaybackInfo, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active || r.seg.ID != recordingID {
-		return 0, 0, false
+		return RecordingPlaybackInfo{}, false
 	}
-	return videoDurationMS(r.flushedEndPTS), r.writtenBytes, true
+	initBytes := int64(len(r.initData))
+	offset := initBytes
+	if atMS > 0 {
+		i := sort.Search(len(r.keyframes), func(i int) bool { return r.keyframes[i].timeMS > atMS }) - 1
+		// AAC covering the seek point can precede its video fragment in the file.
+		if r.seg.AudioCodec != "" {
+			i--
+		}
+		if i >= 0 {
+			offset = r.keyframes[i].offset
+		}
+	}
+	return RecordingPlaybackInfo{
+		InitBytes:  initBytes,
+		Offset:     offset,
+		DurationMS: videoDurationMS(r.flushedEndPTS),
+		SizeBytes:  r.writtenBytes,
+		MimeCodec:  r.mimeCodec,
+	}, true
 }
 
 func videoDurationMS(endPTS uint64) int64 {
@@ -359,6 +386,8 @@ func (r *segmentRecorder) openSegmentLocked(ctx context.Context, now time.Time, 
 	r.writtenBytes = int64(n)
 	r.startedMono = time.Now()
 	r.initData = bytes.Clone(initSeg)
+	r.mimeCodec = meta.mimeCodec
+	r.keyframes = r.keyframes[:0]
 	r.seq = 0
 	r.hasBasePTS = false
 	r.basePTS = 0
@@ -447,9 +476,14 @@ func (r *segmentRecorder) flushPendingLocked(firePressure *func()) error {
 		if err != nil {
 			return err
 		}
+		keyframe := r.pending[0].IsKeyframe
+		offset := r.writtenBytes
 		r.pending = r.pending[:0]
 		if err := r.writeFragmentLocked(frag, firePressure); err != nil {
 			return err
+		}
+		if keyframe {
+			r.keyframes = append(r.keyframes, recordingKeyframe{timeMS: videoDurationMS(r.pendingBase), offset: offset})
 		}
 		r.flushedEndPTS = candidateEndPTS
 	}

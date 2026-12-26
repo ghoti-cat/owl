@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -302,37 +303,33 @@ func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request, id a
 	return nil
 }
 
-func buildCameraInput(req cameraCreateRequest) store.CameraInput {
-	protocol := strings.TrimSpace(req.Protocol)
-	if protocol == "" {
-		protocol = store.ProtocolRTSP
+func extractURLCredentialsAndHost(rawURL string) (host, username, password string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", "", ""
 	}
-	host := strings.TrimSpace(req.Host)
-	onvifPort := req.ONVIFPort
-	tapoPort := req.TapoPort
-	mainURL := strings.TrimSpace(req.MainStreamURL)
-	subURL := strings.TrimSpace(req.SubStreamURL)
+	host = u.Hostname()
+	if u.User != nil {
+		username = u.User.Username()
+		if p, ok := u.User.Password(); ok && p != "" && p != "xxxxx" {
+			password = p
+		}
+	}
+	return host, username, password
+}
 
-	switch protocol {
-	case store.ProtocolTapo:
-		if onvifPort == 0 {
-			onvifPort = 2020
-		}
-		if tapoPort == 0 {
-			tapoPort = 443
-		}
-		if mainURL == "" && host != "" {
-			mainURL = "rtsp://" + net.JoinHostPort(host, "554") + "/stream1"
-			if subURL == "" {
-				subURL = "rtsp://" + net.JoinHostPort(host, "554") + "/stream2"
-			}
-		} else if subURL == "" && mainURL != "" {
-			subURL = deriveTapoSubStreamURL(mainURL)
-		}
-	case store.ProtocolONVIF:
-		if onvifPort == 0 {
-			onvifPort = 80
-		}
+func buildCameraInput(req cameraCreateRequest) store.CameraInput {
+	protocol := cmp.Or(strings.TrimSpace(req.Protocol), store.ProtocolRTSP)
+	host, username, password := strings.TrimSpace(req.Host), strings.TrimSpace(req.Username), req.Password
+	mainURL, subURL := strings.TrimSpace(req.MainStreamURL), strings.TrimSpace(req.SubStreamURL)
+	onvifPort, tapoPort := req.ONVIFPort, req.TapoPort
+
+	if protocol == store.ProtocolTapo || protocol == store.ProtocolONVIF {
+		uHost, uUser, uPass := extractURLCredentialsAndHost(mainURL)
+		host = cmp.Or(host, uHost)
+		username = cmp.Or(username, uUser)
+		password = cmp.Or(password, uPass)
+		onvifPort, tapoPort, mainURL, subURL = resolveCreateProtocolDefaults(protocol, host, onvifPort, tapoPort, mainURL, subURL)
 	}
 
 	var caps store.CameraCapabilities
@@ -356,8 +353,8 @@ func buildCameraInput(req cameraCreateRequest) store.CameraInput {
 		SubStreamURL:             subURL,
 		SnapshotURL:              req.SnapshotURL,
 		RTSPTransport:            req.RTSPTransport,
-		Username:                 req.Username,
-		Password:                 req.Password,
+		Username:                 username,
+		Password:                 password,
 		TapoPassword:             req.TapoPassword,
 		ONVIFProfileMain:         req.ONVIFProfileMain,
 		ONVIFProfileSub:          req.ONVIFProfileSub,
@@ -382,6 +379,23 @@ func buildCameraInput(req cameraCreateRequest) store.CameraInput {
 		DeviceInfo:               devInfo,
 		StreamInfo:               streamInfo,
 	}
+}
+
+func resolveCreateProtocolDefaults(protocol, host string, onvifPort, tapoPort int, mainURL, subURL string) (int, int, string, string) {
+	switch protocol {
+	case store.ProtocolTapo:
+		onvifPort = cmp.Or(onvifPort, 2020)
+		tapoPort = cmp.Or(tapoPort, 443)
+		if mainURL == "" && host != "" {
+			mainURL = "rtsp://" + net.JoinHostPort(host, "554") + "/stream1"
+		}
+		if subURL == "" && mainURL != "" {
+			subURL = deriveTapoSubStreamURL(mainURL)
+		}
+	case store.ProtocolONVIF:
+		onvifPort = cmp.Or(onvifPort, 80)
+	}
+	return onvifPort, tapoPort, mainURL, subURL
 }
 
 func deriveTapoSubStreamURL(mainURL string) string {
@@ -480,7 +494,68 @@ func buildCameraUpdate(existing store.Camera, req cameraUpdateRequest) store.Cam
 		mergeDeviceInfo(&info, req.DeviceInfo)
 		upd.DeviceInfo = &info
 	}
+	applyProtocolUpdateDefaults(existing, req, &upd)
 	return upd
+}
+
+func effectiveTrimmedField(existingVal string, ptr *string) string {
+	if ptr != nil {
+		return strings.TrimSpace(*ptr)
+	}
+	return existingVal
+}
+
+func applyProtocolUpdateDefaults(existing store.Camera, req cameraUpdateRequest, upd *store.CameraUpdate) {
+	protocol := cmp.Or(effectiveTrimmedField("", req.Protocol), existing.Protocol)
+	if protocol != store.ProtocolTapo && protocol != store.ProtocolONVIF {
+		return
+	}
+
+	effHost := effectiveTrimmedField(existing.Host, upd.Host)
+	effMain := effectiveTrimmedField(existing.MainStreamURL, upd.MainStreamURL)
+	effSub := effectiveTrimmedField(existing.SubStreamURL, upd.SubStreamURL)
+
+	uHost, uUser, uPass := extractURLCredentialsAndHost(effMain)
+	if effHost == "" && uHost != "" {
+		effHost = uHost
+		upd.Host = &uHost
+	}
+	if existing.Username == "" && upd.Username == nil && uUser != "" {
+		upd.Username = &uUser
+	}
+	if existing.Password == "" && upd.Password == nil && uPass != "" {
+		upd.Password = &uPass
+	}
+
+	if protocol == store.ProtocolTapo {
+		applyTapoUpdateDefaults(existing, req, upd, effHost, effMain, effSub)
+	}
+}
+
+func applyTapoUpdateDefaults(
+	existing store.Camera,
+	req cameraUpdateRequest,
+	upd *store.CameraUpdate,
+	effHost, effMain, effSub string,
+) {
+	if existing.Protocol != store.ProtocolTapo && req.ONVIFPort == nil && (existing.ONVIFPort == 0 || existing.ONVIFPort == 80) {
+		port := 2020
+		upd.ONVIFPort = &port
+	}
+	if req.TapoPort == nil && existing.TapoPort == 0 {
+		port := 443
+		upd.TapoPort = &port
+	}
+	if effMain == "" && effHost != "" && upd.MainStreamURL == nil {
+		derivedMain := "rtsp://" + net.JoinHostPort(effHost, "554") + "/stream1"
+		upd.MainStreamURL = &derivedMain
+		effMain = derivedMain
+	}
+	if effSub == "" && upd.SubStreamURL == nil && effMain != "" {
+		if derivedSub := deriveTapoSubStreamURL(effMain); derivedSub != "" {
+			upd.SubStreamURL = &derivedSub
+		}
+	}
 }
 
 func (s *Server) handleDeleteCamera(w http.ResponseWriter, r *http.Request, id authIdentity) error {
@@ -1115,20 +1190,21 @@ func toCameraStreamInfoDTO(info store.CameraStreamInfo) *cameraStreamInfoDTO {
 
 func (s *Server) buildRelayURLs(cam store.Camera, r *http.Request) *cameraRelayURLsDTO {
 	httpBase := s.publicHTTPBase(r)
+	camRef := cmp.Or(cam.Slug, cam.ID)
 	urls := &cameraRelayURLsDTO{
-		LiveMain: fmt.Sprintf("%s/api/v1/cameras/%s/streams/main/live.mp4", httpBase, cam.ID),
-		Snapshot: fmt.Sprintf("%s/api/v1/cameras/%s/snapshot.jpg", httpBase, cam.ID),
+		LiveMain: fmt.Sprintf("%s/api/v1/cameras/%s/streams/main/live.mp4", httpBase, camRef),
+		Snapshot: fmt.Sprintf("%s/api/v1/cameras/%s/snapshot.jpg", httpBase, camRef),
 	}
 	if cam.SubStreamURL != "" {
-		urls.LiveSub = fmt.Sprintf("%s/api/v1/cameras/%s/streams/sub/live.mp4", httpBase, cam.ID)
+		urls.LiveSub = fmt.Sprintf("%s/api/v1/cameras/%s/streams/sub/live.mp4", httpBase, camRef)
 	}
 	if s.cfg.Server.RTSPRelayEnabled {
 		host := s.publicHostname(r)
 		port := s.rtspRelayPort()
 		rtspHostPort := net.JoinHostPort(host, port)
-		urls.RTSPMain = fmt.Sprintf("rtsp://%s/%s/main", rtspHostPort, cam.Slug)
+		urls.RTSPMain = fmt.Sprintf("rtsp://api:<API_KEY>@%s/%s/main", rtspHostPort, camRef)
 		if cam.SubStreamURL != "" {
-			urls.RTSPSub = fmt.Sprintf("rtsp://%s/%s/sub", rtspHostPort, cam.Slug)
+			urls.RTSPSub = fmt.Sprintf("rtsp://api:<API_KEY>@%s/%s/sub", rtspHostPort, camRef)
 		}
 	}
 	return urls
