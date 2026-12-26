@@ -1,8 +1,6 @@
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
-import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import Divider from '@mui/material/Divider';
@@ -33,13 +31,34 @@ function deriveRtspHostPort(listenAddr: string): string {
   return `${host}:${port}`;
 }
 
+function ensureRtspAuthPlaceholder(url: string): string {
+  if (!url) return '';
+  return /^rtsp:\/\/[^@/]+@/i.test(url) ? url : url.replace(/^rtsp:\/\//i, 'rtsp://api:<API_KEY>@');
+}
+
+function withTokenPlaceholder(url: string): string {
+  if (!url) return '';
+  if (url.includes('token=') || url.includes('api_key=')) {
+    return url;
+  }
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=<API_KEY>`;
+}
+
+function withBasicAuthPlaceholder(url: string): string {
+  if (!url) return '';
+  return /^https?:\/\/[^@/]+@/i.test(url)
+    ? url
+    : url.replace(/^(https?:\/\/)/i, '$1api:<API_KEY>@');
+}
+
 function UrlRow({ label, url }: { label: string; url: string }) {
   return (
     <Box>
       <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
         {label}
       </Typography>
-      <MonoBadge value={url} copyable tone="primary" />
+      <MonoBadge value={url} copyable />
     </Box>
   );
 }
@@ -62,22 +81,26 @@ export function RelayUrlsDialog({
   const hasSubStream = Boolean(
     shown?.sub_stream_url || shown?.relay_urls?.rtsp_sub || shown?.relay_urls?.live_sub,
   );
-  const rtspMain = shown?.relay_urls?.rtsp_main || `rtsp://${rtspHost}/${slug}/main`;
-  const rtspSub = hasSubStream
-    ? shown?.relay_urls?.rtsp_sub || `rtsp://${rtspHost}/${slug}/sub`
-    : '';
-  const httpMain =
-    shown?.relay_urls?.live_main ||
-    `${origin}/api/v1/cameras/${shown?.id ?? ''}/streams/main/live.mp4`;
-  const httpSub = hasSubStream
-    ? shown?.relay_urls?.live_sub ||
-      `${origin}/api/v1/cameras/${shown?.id ?? ''}/streams/sub/live.mp4`
-    : '';
-  const snapshotUrl =
-    shown?.relay_urls?.snapshot || `${origin}/api/v1/cameras/${shown?.id ?? ''}/snapshot.jpg`;
 
-  const rtspApiKeyUrl = `rtsp://api:<API_KEY>@${rtspHost}/${slug}/main`;
-  const snapshotApiCmd = `curl -H "X-API-Key: <API_KEY>" "${origin}/api/v1/cameras/${slug}/snapshot.jpg" -o snapshot.jpg`;
+  const rtspMain = ensureRtspAuthPlaceholder(
+    shown?.relay_urls?.rtsp_main || `rtsp://api:<API_KEY>@${rtspHost}/${slug}/main`,
+  );
+  const rtspSub = hasSubStream
+    ? ensureRtspAuthPlaceholder(
+        shown?.relay_urls?.rtsp_sub || `rtsp://api:<API_KEY>@${rtspHost}/${slug}/sub`,
+      )
+    : '';
+
+  const baseHttpMain = `${origin}/api/v1/cameras/${slug}/streams/main/live.mp4`;
+  const baseHttpSub = `${origin}/api/v1/cameras/${slug}/streams/sub/live.mp4`;
+  const baseSnapshotUrl = `${origin}/api/v1/cameras/${slug}/snapshot.jpg`;
+
+  const httpMain = withTokenPlaceholder(baseHttpMain);
+  const httpSub = hasSubStream ? withTokenPlaceholder(baseHttpSub) : '';
+  const snapshotTokenUrl = withTokenPlaceholder(baseSnapshotUrl);
+  const snapshotBasicUrl = withBasicAuthPlaceholder(baseSnapshotUrl);
+
+  const snapshotApiCmd = `curl -H "X-API-Key: <API_KEY>" "${baseSnapshotUrl}" -o snapshot.jpg`;
   const eventsApiCmd = `curl -H "X-API-Key: <API_KEY>" "${origin}/api/v1/events?camera_id=${slug}&has_snapshot=true"`;
 
   return (
@@ -89,30 +112,24 @@ export function RelayUrlsDialog({
       fullScreen={fullScreen}
     >
       <DialogTitle
-        sx={
-          fullScreen
-            ? {
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 1,
-                pr: 1.5,
-                pt: 'calc(16px + env(safe-area-inset-top, 0px))',
-              }
-            : undefined
-        }
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 1.5,
+          pr: 2,
+          ...(fullScreen ? { pt: 'calc(16px + env(safe-area-inset-top, 0px))' } : {}),
+        }}
       >
         <span>{t('relay.title', { name: shown?.name ?? '' })}</span>
-        {fullScreen && (
-          <IconButton
-            size="small"
-            aria-label={t('common.close')}
-            onClick={onClose}
-            sx={{ width: 44, height: 44 }}
-          >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        )}
+        <IconButton
+          size="small"
+          aria-label={t('common.close')}
+          onClick={onClose}
+          sx={fullScreen ? { width: 44, height: 44 } : { color: 'text.secondary' }}
+        >
+          <CloseIcon fontSize="small" />
+        </IconButton>
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
@@ -133,27 +150,27 @@ export function RelayUrlsDialog({
 
           <UrlRow label={t('relay.httpLiveMain')} url={httpMain} />
           {httpSub && <UrlRow label={t('relay.httpLiveSub')} url={httpSub} />}
-          <UrlRow label={t('relay.snapshot')} url={snapshotUrl} />
+          <UrlRow label={t('relay.snapshot')} url={snapshotTokenUrl} />
+          <UrlRow label={t('relay.snapshotBasic')} url={snapshotBasicUrl} />
 
           <Divider />
 
           <Typography variant="subtitle2">{t('relay.apiExamplesTitle')}</Typography>
-          {rtspEnabled && <UrlRow label={t('relay.rtspApiKey')} url={rtspApiKeyUrl} />}
           <UrlRow label={t('relay.snapshotApiExample')} url={snapshotApiCmd} />
           <UrlRow label={t('relay.eventsApiExample')} url={eventsApiCmd} />
 
           <Alert severity="info" variant="outlined">
             <Typography variant="caption">
-              {renderWithCode(t('relay.authNote'), { header: 'X-API-Key', param: '?token=' })}
+              {renderWithCode(t('relay.authNote'), {
+                placeholder: '<API_KEY>',
+                basic: 'api:<API_KEY>',
+                param: '?token=<API_KEY>',
+                header: 'X-API-Key',
+              })}
             </Typography>
           </Alert>
         </Stack>
       </DialogContent>
-      {!fullScreen && (
-        <DialogActions>
-          <Button onClick={onClose}>{t('common.close')}</Button>
-        </DialogActions>
-      )}
     </Dialog>
   );
 }

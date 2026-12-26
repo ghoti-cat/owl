@@ -27,6 +27,7 @@ import { useI18n } from '../i18n/context';
 import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatMediaSummary } from '../utils/format';
 import { cameraStatus, formatCameraState, formatTranscodeBadge } from '../utils/labels';
+import { useViewPreferences } from '../utils/useViewPreferences';
 import { PinchZoomSurface } from './common/PinchZoomSurface';
 import { InTilePtzOverlay } from './InTilePtzOverlay';
 import { LiveStreamPlayer } from './LiveStreamPlayer';
@@ -39,11 +40,11 @@ const pulse = keyframes`
 `;
 
 const STAGE_ICON_BTN_SX = {
-  color: '#e6f7f4',
+  color: '#f1f5f9',
   minWidth: { xs: 44, sm: 32 },
   minHeight: { xs: 44, sm: 32 },
   '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 },
-  '&:hover': { bgcolor: 'rgba(0, 184, 148, 0.28)' },
+  '&:hover': { bgcolor: 'rgba(148, 163, 184, 0.22)' },
 } as const;
 
 function buildTelemetryText(camera: Camera): string {
@@ -109,9 +110,9 @@ function TileQuickBar({
         px: 0.75,
         py: 0.25,
         borderRadius: 99,
-        bgcolor: 'rgba(6, 14, 13, 0.8)',
+        bgcolor: 'rgba(10, 14, 20, 0.82)',
         backdropFilter: 'blur(8px)',
-        border: '1px solid rgba(94, 234, 212, 0.22)',
+        border: '1px solid rgba(148, 163, 184, 0.24)',
         opacity: { xs: 1, sm: visible ? 1 : 0 },
         transition: 'opacity 180ms ease',
         '&:focus-within, &:hover': { opacity: 1 },
@@ -271,8 +272,14 @@ function TileStatusBadges({
             fontWeight: 700,
             fontSize: '0.68rem',
             height: 22,
-            bgcolor: status.color === 'default' ? 'rgba(10, 18, 17, 0.78)' : undefined,
-            color: status.color === 'default' ? '#e2f1ee' : undefined,
+            backdropFilter: 'blur(6px)',
+            bgcolor:
+              status.key === 'recording' ? 'rgba(220, 38, 38, 0.86)' : 'rgba(10, 14, 20, 0.8)',
+            borderColor:
+              status.key === 'recording'
+                ? 'rgba(248, 113, 113, 0.45)'
+                : 'rgba(148, 163, 184, 0.26)',
+            color: '#f8fafc',
           }}
         />
         {playerMode !== 'idle' && (
@@ -283,7 +290,9 @@ function TileStatusBadges({
               height: 22,
               fontSize: '0.66rem',
               fontWeight: 700,
-              bgcolor: 'rgba(10, 18, 17, 0.72)',
+              backdropFilter: 'blur(6px)',
+              bgcolor: 'rgba(10, 14, 20, 0.78)',
+              borderColor: 'rgba(148, 163, 184, 0.24)',
               color: playerMode === 'mse' ? '#5eead4' : '#cbd5e1',
             }}
           />
@@ -296,7 +305,9 @@ function TileStatusBadges({
               height: 22,
               fontSize: '0.66rem',
               fontWeight: 700,
-              bgcolor: 'rgba(10, 18, 17, 0.72)',
+              backdropFilter: 'blur(6px)',
+              bgcolor: 'rgba(10, 14, 20, 0.78)',
+              borderColor: 'rgba(148, 163, 184, 0.24)',
               color: '#cbd5e1',
             }}
           />
@@ -307,13 +318,16 @@ function TileStatusBadges({
         <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 2, pointerEvents: 'none' }}>
           <Box
             sx={{
-              bgcolor: 'rgba(10, 18, 17, 0.76)',
-              borderRadius: 1,
+              bgcolor: 'rgba(10, 14, 20, 0.8)',
+              backdropFilter: 'blur(6px)',
+              border: '1px solid rgba(148, 163, 184, 0.22)',
+              borderRadius: '5px',
               px: 0.75,
               py: 0.25,
-              color: '#d9f2ec',
+              color: '#e2e8f0',
               fontSize: '0.7rem',
               fontFamily: MONO_FONT_FAMILY,
+              fontVariantNumeric: 'tabular-nums',
             }}
           >
             {telemetry}
@@ -456,6 +470,11 @@ interface LiveCameraTileProps {
   onOpenControl: (cam: Camera) => void;
 }
 
+function parseTilePreferences(raw: Record<string, unknown>) {
+  const variant: StreamVariant = raw.variant === 'main' ? 'main' : 'sub';
+  return { variant, muted: raw.muted !== false };
+}
+
 export function LiveCameraTile({
   camera,
   streamToken,
@@ -473,10 +492,11 @@ export function LiveCameraTile({
   const { t } = useI18n();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hasSub = Boolean(camera.sub_stream_url);
-  const [variant, setVariant] = useState<StreamVariant>(hasSub ? 'sub' : 'main');
-  const effectiveVariant: StreamVariant = hasSub ? variant : 'main';
+  const [prefs, setPrefs] = useViewPreferences(`live.camera.${camera.id}`, parseTilePreferences);
+  const effectiveVariant: StreamVariant = hasSub ? prefs.variant : 'main';
   const [playerMode, setPlayerMode] = useState<'mse' | 'snapshot' | 'idle'>('idle');
-  const [muted, setMuted] = useState(true);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const muted = prefs.muted || autoplayMuted;
   const [ptzOverlayOpen, setPtzOverlayOpen] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
@@ -518,9 +538,9 @@ export function LiveCameraTile({
 
   const handleCodecUnsupported = useCallback(() => {
     if (effectiveVariant === 'main' && hasSub) {
-      setVariant('sub');
+      setPrefs((prev) => ({ ...prev, variant: 'sub' }));
     }
-  }, [effectiveVariant, hasSub]);
+  }, [effectiveVariant, hasSub, setPrefs]);
 
   const handleSnapshot = () => {
     const url = buildSnapshotUrl(camera.id, streamToken, Date.now());
@@ -586,8 +606,8 @@ export function LiveCameraTile({
         ...(compactWall
           ? {
               borderRadius: 1,
-              bgcolor: '#050b0a',
-              borderColor: 'rgba(94, 234, 212, 0.16)',
+              bgcolor: '#070a0f',
+              borderColor: 'rgba(148, 163, 184, 0.2)',
             }
           : {}),
         ...(isPrimarySpotlight
@@ -619,7 +639,7 @@ export function LiveCameraTile({
                 minHeight: stageMinHeight,
                 flex: stageStretch ? 1 : undefined,
               }),
-          bgcolor: '#050b0a',
+          bgcolor: '#070a0f',
           overflow: 'hidden',
         }}
       >
@@ -636,6 +656,7 @@ export function LiveCameraTile({
             disabled={camera.mode === 'disabled'}
             isOnline={isOnline}
             muted={muted}
+            onAutoplayMuted={() => setAutoplayMuted(true)}
             onModeChange={setPlayerMode}
             onCodecUnsupported={handleCodecUnsupported}
           />
@@ -658,7 +679,10 @@ export function LiveCameraTile({
           showInlineHeader={showInlineHeader}
           visible={stageHovered || isTileFullscreen || compactWall || ptzOverlayOpen}
           onTogglePtz={() => setPtzOverlayOpen((prev) => !prev)}
-          onToggleMute={() => setMuted((prev) => !prev)}
+          onToggleMute={() => {
+            setAutoplayMuted(false);
+            setPrefs((prev) => ({ ...prev, muted: !muted }));
+          }}
           onSnapshot={handleSnapshot}
           onToggleFullscreen={handleFullscreen}
           onOpenControl={onOpenControl}
@@ -676,7 +700,7 @@ export function LiveCameraTile({
           isAdmin={isAdmin}
           capturingSnapshot={capturingSnapshot}
           isTileFullscreen={isTileFullscreen}
-          onVariantChange={setVariant}
+          onVariantChange={(variant) => setPrefs((prev) => ({ ...prev, variant }))}
           onPromotePrimary={onPromotePrimary}
           onCaptureEventSnapshot={onCaptureEventSnapshot}
           onOpenControl={onOpenControl}

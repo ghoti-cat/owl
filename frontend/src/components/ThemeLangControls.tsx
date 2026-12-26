@@ -17,7 +17,13 @@ function TooltipToggleButton({ tooltip, ...props }: ToggleButtonProps & { toolti
   );
 }
 
-const CONTROL_BTN_SX = { height: 32, py: 0 } as const;
+const CONTROL_BTN_SX = {
+  height: 28,
+  minWidth: 28,
+  py: 0,
+  px: 0.75,
+  fontSize: '0.72rem',
+} as const;
 
 export function ThemeLangControls() {
   const { locale, setLocale, t } = useI18n();
@@ -50,7 +56,7 @@ export function ThemeLangControls() {
           tooltip={t('theme.light')}
           sx={CONTROL_BTN_SX}
         >
-          <LightModeOutlinedIcon fontSize="small" />
+          <LightModeOutlinedIcon sx={{ fontSize: 15 }} />
         </TooltipToggleButton>
         <TooltipToggleButton
           value="system"
@@ -58,7 +64,7 @@ export function ThemeLangControls() {
           tooltip={t('theme.system')}
           sx={CONTROL_BTN_SX}
         >
-          <SettingsBrightnessOutlinedIcon fontSize="small" />
+          <SettingsBrightnessOutlinedIcon sx={{ fontSize: 15 }} />
         </TooltipToggleButton>
         <TooltipToggleButton
           value="dark"
@@ -66,7 +72,7 @@ export function ThemeLangControls() {
           tooltip={t('theme.dark')}
           sx={CONTROL_BTN_SX}
         >
-          <DarkModeOutlinedIcon fontSize="small" />
+          <DarkModeOutlinedIcon sx={{ fontSize: 15 }} />
         </TooltipToggleButton>
       </ToggleButtonGroup>
 
@@ -77,10 +83,10 @@ export function ThemeLangControls() {
         onChange={onLocaleChange}
         aria-label={t('lang.label')}
       >
-        <ToggleButton value="en" aria-label={t('lang.en')} sx={{ ...CONTROL_BTN_SX, px: 1.1 }}>
+        <ToggleButton value="en" aria-label={t('lang.en')} sx={{ ...CONTROL_BTN_SX, px: 0.95 }}>
           {t('lang.shortEn')}
         </ToggleButton>
-        <ToggleButton value="zh" aria-label={t('lang.zh')} sx={{ ...CONTROL_BTN_SX, px: 1.1 }}>
+        <ToggleButton value="zh" aria-label={t('lang.zh')} sx={{ ...CONTROL_BTN_SX, px: 0.95 }}>
           {t('lang.shortZh')}
         </ToggleButton>
       </ToggleButtonGroup>

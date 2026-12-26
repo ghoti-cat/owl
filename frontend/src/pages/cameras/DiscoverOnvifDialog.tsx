@@ -4,7 +4,6 @@ import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Dialog from '@mui/material/Dialog';
-import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import IconButton from '@mui/material/IconButton';
@@ -35,6 +34,10 @@ interface DiscoverOnvifDialogProps {
   onSelectDevice: (device: DiscoveredOnvifDevice) => void;
 }
 
+function inferredDeviceType(dev: DiscoveredOnvifDevice): 'tapo' | 'onvif' {
+  return dev.port === 2020 ? 'tapo' : 'onvif';
+}
+
 function DiscoveredDevicesMobileList({
   devices,
   scanning,
@@ -52,35 +55,41 @@ function DiscoveredDevicesMobileList({
 
   return (
     <Stack spacing={1.25}>
-      {devices.map((dev) => (
-        <Card key={dev.endpoint || `${dev.host}:${dev.port}`} variant="outlined">
-          <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
-            <Stack spacing={1}>
-              <Stack
-                direction="row"
-                spacing={1}
-                alignItems="center"
-                justifyContent="space-between"
-                flexWrap="wrap"
-                useFlexGap
-              >
-                <Typography variant="subtitle2">{dev.name || dev.host}</Typography>
-                <MonoBadge value={`${dev.host}:${dev.port}`} />
+      {devices.map((dev) => {
+        const typeKey = inferredDeviceType(dev);
+        return (
+          <Card key={dev.endpoint || `${dev.host}:${dev.port}`} variant="outlined">
+            <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
+              <Stack spacing={1}>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  alignItems="center"
+                  justifyContent="space-between"
+                  flexWrap="wrap"
+                  useFlexGap
+                >
+                  <Stack direction="row" spacing={0.75} alignItems="center">
+                    <Typography variant="subtitle2">{dev.name || dev.host}</Typography>
+                    <MonoBadge value={t(`protocol.${typeKey}`)} />
+                  </Stack>
+                  <MonoBadge value={`${dev.host}:${dev.port}`} />
+                </Stack>
+                <InlineCode value={dev.endpoint} />
+                <Button
+                  variant="contained"
+                  size="small"
+                  fullWidth
+                  sx={{ minHeight: 40 }}
+                  onClick={() => onSelectDevice(dev)}
+                >
+                  {t('discover.useDevice')}
+                </Button>
               </Stack>
-              <InlineCode value={dev.endpoint} />
-              <Button
-                variant="contained"
-                size="small"
-                fullWidth
-                sx={{ minHeight: 40 }}
-                onClick={() => onSelectDevice(dev)}
-              >
-                {t('discover.useDevice')}
-              </Button>
-            </Stack>
-          </CardContent>
-        </Card>
-      ))}
+            </CardContent>
+          </Card>
+        );
+      })}
     </Stack>
   );
 }
@@ -126,31 +135,25 @@ export function DiscoverOnvifDialog({ open, onClose, onSelectDevice }: DiscoverO
       fullScreen={fullScreen}
     >
       <DialogTitle
-        sx={
-          fullScreen
-            ? {
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 1,
-                pr: 1.5,
-                pt: 'calc(16px + env(safe-area-inset-top, 0px))',
-              }
-            : undefined
-        }
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 1.5,
+          pr: 2,
+          ...(fullScreen ? { pt: 'calc(16px + env(safe-area-inset-top, 0px))' } : {}),
+        }}
       >
         <span>{t('discover.title')}</span>
-        {fullScreen && (
-          <IconButton
-            size="small"
-            aria-label={t('common.close')}
-            disabled={scanning}
-            onClick={onClose}
-            sx={{ width: 44, height: 44 }}
-          >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        )}
+        <IconButton
+          size="small"
+          aria-label={t('common.close')}
+          disabled={scanning}
+          onClick={onClose}
+          sx={fullScreen ? { width: 44, height: 44 } : { color: 'text.secondary' }}
+        >
+          <CloseIcon fontSize="small" />
+        </IconButton>
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
@@ -194,38 +197,44 @@ export function DiscoverOnvifDialog({ open, onClose, onSelectDevice }: DiscoverO
               <TableHead>
                 <TableRow>
                   <TableCell>{t('discover.col.name')}</TableCell>
+                  <TableCell>{t('discover.col.protocol')}</TableCell>
                   <TableCell>{t('discover.col.address')}</TableCell>
                   <TableCell>{t('discover.col.endpoint')}</TableCell>
                   <TableCell>{t('common.actions')}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {devices.map((dev) => (
-                  <TableRow key={dev.endpoint || `${dev.host}:${dev.port}`} hover>
-                    <TableCell sx={{ fontWeight: 600 }}>{dev.name || dev.host}</TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <MonoBadge value={`${dev.host}:${dev.port}`} />
-                    </TableCell>
-                    <TableCell>
-                      <InlineCode value={dev.endpoint} />
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                      <Button size="small" variant="contained" onClick={() => onSelectDevice(dev)}>
-                        {t('discover.useDevice')}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {devices.map((dev) => {
+                  const typeKey = inferredDeviceType(dev);
+                  return (
+                    <TableRow key={dev.endpoint || `${dev.host}:${dev.port}`} hover>
+                      <TableCell sx={{ fontWeight: 600 }}>{dev.name || dev.host}</TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <MonoBadge value={t(`protocol.${typeKey}`)} />
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <MonoBadge value={`${dev.host}:${dev.port}`} />
+                      </TableCell>
+                      <TableCell>
+                        <InlineCode value={dev.endpoint} />
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          onClick={() => onSelectDevice(dev)}
+                        >
+                          {t('discover.useDevice')}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </AsyncTableContainer>
           )}
         </Stack>
       </DialogContent>
-      {!fullScreen && (
-        <DialogActions>
-          <Button onClick={onClose}>{t('common.close')}</Button>
-        </DialogActions>
-      )}
     </Dialog>
   );
 }

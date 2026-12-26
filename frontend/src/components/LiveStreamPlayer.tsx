@@ -9,6 +9,7 @@ import { buildLiveSocketUrl, buildSnapshotUrl } from '../api/client';
 import type { StreamVariant } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
+import { getMseConstructor, playVideo } from '../utils/playVideo';
 
 interface LiveStreamPlayerProps {
   cameraId: string;
@@ -19,6 +20,7 @@ interface LiveStreamPlayerProps {
   disabled: boolean;
   isOnline?: boolean;
   muted?: boolean;
+  onAutoplayMuted?: () => void;
   onModeChange?: (mode: 'mse' | 'snapshot' | 'idle') => void;
   onCodecUnsupported?: () => void;
 }
@@ -73,21 +75,6 @@ interface AttachMseOptions {
   onWatchdogReconnect: () => void;
 }
 
-interface ManagedMediaSourceWindow extends Window {
-  ManagedMediaSource?: typeof MediaSource;
-}
-
-function getMseConstructor(): typeof MediaSource | null {
-  const win = window as ManagedMediaSourceWindow;
-  if (typeof win.ManagedMediaSource === 'function') {
-    return win.ManagedMediaSource;
-  }
-  if (typeof window.MediaSource === 'function') {
-    return window.MediaSource;
-  }
-  return null;
-}
-
 interface BufferedWindow {
   start: number;
   end: number;
@@ -136,14 +123,7 @@ function drainQueue(queue: Uint8Array[]): Uint8Array | null {
 }
 
 function resumePlayback(video: HTMLVideoElement): void {
-  try {
-    const result = video.play();
-    if (result && typeof result.catch === 'function') {
-      result.catch(() => undefined);
-    }
-  } catch {
-    // Ignore autoplay or detached-element play rejections.
-  }
+  playVideo(video).catch(() => undefined);
 }
 
 function getActiveBufferedRange(video: HTMLVideoElement): BufferedWindow | null {
@@ -561,6 +541,7 @@ export function LiveStreamPlayer({
   disabled,
   isOnline = false,
   muted = true,
+  onAutoplayMuted,
   onModeChange,
   onCodecUnsupported,
 }: LiveStreamPlayerProps) {
@@ -840,7 +821,7 @@ export function LiveStreamPlayer({
         alignItems="center"
         justifyContent="center"
         spacing={1}
-        sx={{ position: 'absolute', inset: 0, bgcolor: '#070e0d', color: '#94b8b0', p: 2 }}
+        sx={{ position: 'absolute', inset: 0, bgcolor: '#080c12', color: '#94a3b8', p: 2 }}
       >
         <VideocamOffOutlinedIcon fontSize="large" />
         <Typography variant="body2">{t('live.disabledOverlay')}</Typography>
@@ -857,7 +838,7 @@ export function LiveStreamPlayer({
         sx={{
           position: 'absolute',
           inset: 0,
-          bgcolor: '#0b1413',
+          bgcolor: '#0a0f17',
           color: '#fbbf24',
           p: 2,
           textAlign: 'center',
@@ -867,7 +848,7 @@ export function LiveStreamPlayer({
         <Typography variant="subtitle2" color="inherit">
           {t('live.privacyOverlayTitle')}
         </Typography>
-        <Typography variant="caption" sx={{ color: '#94b8b0', maxWidth: 280 }}>
+        <Typography variant="caption" sx={{ color: '#94a3b8', maxWidth: 280 }}>
           {t('live.privacyOverlayDesc')}
         </Typography>
       </Stack>
@@ -877,11 +858,14 @@ export function LiveStreamPlayer({
   const snapshotSrc = buildSnapshotUrl(cameraId, streamToken, snapTick);
 
   return (
-    <Box sx={{ position: 'absolute', inset: 0, bgcolor: '#050b0a' }}>
+    <Box sx={{ position: 'absolute', inset: 0, bgcolor: '#070a0f' }}>
       <Box
         component="video"
         ref={videoRef}
         muted={muted}
+        onVolumeChange={({ currentTarget }) => {
+          if (currentTarget.muted && !muted) onAutoplayMuted?.();
+        }}
         playsInline
         disableRemotePlayback
         aria-label={cameraName}
@@ -919,7 +903,7 @@ export function LiveStreamPlayer({
           sx={{
             position: 'absolute',
             inset: 0,
-            color: '#94b8b0',
+            color: '#94a3b8',
             px: 2,
             pointerEvents: 'none',
           }}

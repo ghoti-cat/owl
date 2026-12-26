@@ -31,9 +31,9 @@ export function InTilePtzOverlay({ cameraId, disabled = false }: InTilePtzOverla
         zIndex: 3,
         p: 0.75,
         borderRadius: 1.5,
-        bgcolor: 'rgba(6, 14, 13, 0.78)',
+        bgcolor: 'rgba(10, 14, 20, 0.8)',
         backdropFilter: 'blur(6px)',
-        border: '1px solid rgba(94, 234, 212, 0.25)',
+        border: '1px solid rgba(148, 163, 184, 0.24)',
       }}
     >
       <PtzDirectionPad

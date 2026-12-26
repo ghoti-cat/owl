@@ -70,25 +70,24 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={onSaved} />,
     );
 
-    await user.click(screen.getByRole('combobox', { name: /Control Interface/i }));
-    await user.click(screen.getByRole('option', { name: 'Tapo' }));
+    await user.click(screen.getByRole('tab', { name: 'TP-Link Tapo' }));
     await user.type(screen.getByLabelText(/Camera Name/i), 'Entryway');
-    await user.type(screen.getByLabelText(/Camera Host/i), '192.0.2.20');
-    await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
+    await user.type(screen.getByLabelText(/Camera IP Address/i), '192.0.2.20');
+    await user.click(screen.getByRole('button', { name: 'Test Connection' }));
 
     const infoBanner = await screen.findByTestId('detected-stream-info');
     expect(infoBanner).toHaveTextContent('H264 (Main) · 2304×1296 · 15 fps · 2.4 Mbps');
     expect(infoBanner).toHaveTextContent('PCMA · 8000 Hz · 1 ch');
     expect(screen.getByText(/Detected audio codec \(PCMA\)/i)).toBeInTheDocument();
 
-    // Switch Audio Mode to Transcode to AAC -> tip disappears
-    await user.click(screen.getByLabelText('Audio Mode'));
-    await user.click(screen.getByRole('option', { name: 'Transcode to AAC (FFmpeg)' }));
+    // Click 1-click quick-fix button inside the alert -> switches Audio Mode to AAC and tip disappears
+    await user.click(screen.getByRole('button', { name: 'Switch to AAC' }));
     await waitFor(() => {
       expect(screen.queryByText(/Detected audio codec \(PCMA\)/i)).not.toBeInTheDocument();
     });
 
-    // Switch Video Mode to H.264 -> resolution preset and bitrate controls appear
+    // Open Advanced Settings to configure H.264 video transcode, resolution preset, and bitrate
+    await user.click(screen.getByTestId('camera-advanced-toggle'));
     await user.click(screen.getByLabelText('Video Mode'));
     await user.click(screen.getByRole('option', { name: 'Transcode to H.264 (FFmpeg)' }));
 
@@ -103,7 +102,7 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     await user.click(screen.getByLabelText('Local AI Object Detection (YOLO)'));
     await user.click(screen.getByLabelText('Remote Backup Upload'));
 
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Add Camera' }));
 
     await waitFor(() => {
       expect(submittedBodies).toHaveLength(1);
@@ -498,7 +497,7 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     const user = userEvent.setup();
     const { unmount } = renderWithProviders(<LiveWallPage />);
 
-    expect(await screen.findByText('Front Porch')).toBeInTheDocument();
+    expect(await screen.findByTestId('live-camera-tile-cam-hw')).toHaveTextContent('Front Porch');
     expect(screen.getByText('HW · VAAPI')).toBeInTheDocument();
     const unmuteBtn = screen.getByRole('button', { name: 'Unmute audio' });
     await user.click(unmuteBtn);
@@ -700,10 +699,11 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
       />,
     );
 
+    await user.click(screen.getByTestId('camera-advanced-toggle'));
     const mainInput = screen.getByLabelText(/Main Stream URL/i);
     expect(mainInput).toHaveValue('');
     expect(mainInput).toHaveAttribute('placeholder', 'rtsp://192.0.2.88:554/stream1');
-    await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
+    await user.click(screen.getByRole('button', { name: 'Test Connection' }));
     await waitFor(() => {
       expect(screen.getByLabelText(/Sub Stream URL/i)).toHaveValue('rtsp://192.0.2.88:554/stream2');
     });

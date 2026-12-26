@@ -5,6 +5,7 @@ import CardContent from '@mui/material/CardContent';
 import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
+import { getOwlSurfaces } from '../../theme/palette';
 
 interface KpiCardProps {
   label: string;
@@ -49,15 +50,19 @@ export function KpiCard({
             <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
               <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
                 {icon && (
-                  <Box sx={{ color: 'primary.main', display: 'flex', alignItems: 'center' }}>
+                  <Box sx={{ color: 'text.secondary', display: 'flex', alignItems: 'center' }}>
                     {icon}
                   </Box>
                 )}
                 <Typography
                   variant="caption"
                   color="text.secondary"
-                  fontWeight={700}
-                  sx={{ textTransform: 'uppercase' }}
+                  fontWeight={600}
+                  sx={{
+                    fontSize: '0.6875rem',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                  }}
                   noWrap
                 >
                   {label}
@@ -96,7 +101,12 @@ export function KpiCard({
                   <Typography
                     variant="caption"
                     color="text.secondary"
-                    sx={{ textTransform: 'uppercase' }}
+                    fontWeight={600}
+                    sx={{
+                      fontSize: '0.6875rem',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.05em',
+                    }}
                   >
                     {label}
                   </Typography>
@@ -112,11 +122,35 @@ export function KpiCard({
                     {value}
                   </Typography>
                 </Box>
-                {action}
+                {(action ??
+                  (icon && (
+                    <Box
+                      sx={(theme) => ({
+                        width: 34,
+                        height: 34,
+                        borderRadius: '7px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        border: '1px solid',
+                        borderColor: getOwlSurfaces(theme).border,
+                        bgcolor: getOwlSurfaces(theme).recessed,
+                        color: 'text.secondary',
+                      })}
+                    >
+                      {icon}
+                    </Box>
+                  ))) ||
+                  null}
               </Stack>
               {bar}
             </Box>
-            <Typography variant="caption" color="text.secondary">
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontVariantNumeric: 'tabular-nums' }}
+            >
               {footer}
             </Typography>
           </>

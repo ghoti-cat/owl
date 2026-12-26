@@ -28,10 +28,10 @@ const OVERLAY_BTN_SX = {
   width: { xs: 44, sm: 36 },
   height: { xs: 44, sm: 36 },
   '@media (pointer: coarse)': { width: 44, height: 44 },
-  color: '#e6f7f4',
-  bgcolor: 'rgba(15, 28, 26, 0.72)',
-  border: '1px solid rgba(94, 234, 212, 0.28)',
-  '&:hover': { bgcolor: 'rgba(0, 184, 148, 0.35)' },
+  color: '#f1f5f9',
+  bgcolor: 'rgba(15, 21, 30, 0.76)',
+  border: '1px solid rgba(148, 163, 184, 0.26)',
+  '&:hover': { bgcolor: 'rgba(148, 163, 184, 0.24)' },
   '&.Mui-disabled': { color: 'rgba(255,255,255,0.35)' },
 } as const;
 

@@ -1,3 +1,4 @@
+import { alpha } from '@mui/material/styles';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -173,8 +174,12 @@ describe('status badge colors', () => {
         expect(backendBadge).toHaveStyle({ color: palette.text.primary });
       } else {
         const tone = palette[color];
-        expect(header).toHaveStyle({ backgroundColor: tone.main });
-        expect(backendBadge).toHaveStyle({ color: mode === 'dark' ? tone.main : tone.dark });
+        const accessibleFg = mode === 'dark' ? tone.main : tone.dark;
+        expect(header).toHaveStyle({
+          backgroundColor: alpha(tone.main, mode === 'dark' ? 0.13 : 0.08),
+          color: accessibleFg,
+        });
+        expect(backendBadge).toHaveStyle({ color: accessibleFg });
         if (color !== 'success') {
           expect(screen.getByTestId('hwaccel-detail-hint')).toHaveStyle({ color: tone.main });
         }
@@ -333,8 +338,10 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     id: string,
     minute = 0,
     durationSec = 900,
+    day = new Date(2026, 11, 9),
   ): RecordingSegment {
-    const start = new Date(2026, 11, 9, 8, minute);
+    const start = new Date(day);
+    start.setHours(8, minute, 0, 0);
     return {
       id,
       camera_id: `cam-${camera}`,
@@ -354,34 +361,179 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     };
   }
 
+  function mockRecordingApi(
+    cameras: Camera[],
+    recordingsFor: (cameraId: string, day: Date) => RecordingSegment[],
+  ) {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const { pathname, searchParams } = new URL(String(input), 'http://127.0.0.1');
+      if (pathname === '/api/v1/cameras') return jsonResponse({ cameras });
+      if (pathname === '/api/v1/recordings') {
+        const list = recordingsFor(
+          searchParams.get('camera_id')!,
+          new Date(searchParams.get('from')!),
+        );
+        return jsonResponse({ recordings: list, total: list.length });
+      }
+      if (pathname === '/api/v1/events') return jsonResponse({ events: [], total: 0 });
+      return jsonResponse({}, 404);
+    });
+  }
+
   function renderRecordingPlayer(
     first = [playerSegment(1, 'rec-c1-1')],
     second = [playerSegment(2, 'rec-c2-1')],
   ) {
     const recsByCam: Record<string, RecordingSegment[]> = { 'cam-1': first, 'cam-2': second };
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/cameras') {
-        return jsonResponse({ cameras: [makeCamera(1), makeCamera(2)] });
-      }
-      if (url.startsWith('/api/v1/recordings')) {
-        const parsed = new URL(url, 'http://localhost');
-        const cid = parsed.searchParams.get('camera_id') ?? '';
-        const list = recsByCam[cid] ?? [];
-        return jsonResponse({ recordings: list, total: list.length });
-      }
-      if (url.startsWith('/api/v1/events')) {
-        return jsonResponse({ events: [], total: 0 });
-      }
-      return jsonResponse({}, 404);
-    });
-
+    mockRecordingApi([makeCamera(1), makeCamera(2)], (id) => recsByCam[id] ?? []);
     const user = userEvent.setup({ delay: null });
     const at = encodeURIComponent(first[0]!.started_at);
     renderWithProviders(<RecordingsPage />, `/recordings?camera_id=cam-1&date=2026-12-09&at=${at}`);
     return user;
   }
+
+  function setupRecordingVisits() {
+    const cameras = [makeCamera(1), makeCamera(2), makeCamera(3)];
+    mockRecordingApi(cameras, (id, day) => [
+      playerSegment(Number(id.slice(4)), `clip-${id}`, 0, 900, day),
+    ]);
+    const user = userEvent.setup({ delay: null });
+    const click = (name: string) => user.click(screen.getByRole('button', { name }));
+    const visit = async (expected = [1], route = '/recordings') => {
+      const { unmount } = renderWithProviders(<RecordingsPage />, route);
+      const grid = await screen.findByTestId('recording-sync-grid');
+      const tiles = within(grid).getAllByTestId(/^sync-player-tile-/);
+      expect(tiles.map((tile) => tile.dataset.testid)).toEqual(
+        expected.map((id) => `sync-player-tile-cam-${id}`),
+      );
+      return unmount;
+    };
+    return { cameras, click, user, visit };
+  }
+
+  it('shows search before the date for two cameras and filters only the thumbnail strip', async () => {
+    const user = renderRecordingPlayer();
+    const first = await screen.findByTestId('sync-player-tile-cam-1');
+    const search = screen.getByLabelText('Filter cameras');
+    expect(search).toBeVisible();
+    expect(
+      search.compareDocumentPosition(screen.getByLabelText('Date')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    const video = first.querySelector('video')!;
+    video.currentTime = 42;
+    fireEvent.timeUpdate(video);
+    const strip = within(screen.getByTestId('recording-camera-strip'));
+    await user.type(search, 'Camera 2');
+    expect(strip.queryByTestId('recording-camera-card-cam-1')).not.toBeInTheDocument();
+    expect(strip.getByTestId('recording-camera-card-cam-2')).toBeVisible();
+    expect(video).toBeInTheDocument();
+
+    await user.clear(search);
+    expect(strip.getByTestId('recording-camera-slot-cam-1')).toHaveTextContent('#1');
+    expect(strip.getByTestId('recording-camera-slot-cam-2')).toHaveTextContent('#2');
+    expect(screen.getByTestId('sync-player-tile-cam-1').querySelector('video')).toBe(video);
+    expect(video.currentTime).toBe(42);
+  });
+
+  it('restores ordered cameras, audio, speed, auto-next and zoom on a fresh recording day', async () => {
+    const { click, user, visit } = setupRecordingVisits();
+    const leave = await visit();
+    const today = (screen.getByLabelText('Date') as HTMLInputElement).value;
+    await click('Previous day');
+    expect(screen.getByLabelText('Date')).not.toHaveValue(today);
+    await click('Camera 3');
+    await click('Add Camera 2 to 2×2 sync');
+    const tile = (id: number) => screen.getByTestId(`sync-player-tile-cam-${id}`);
+    await user.click(within(tile(2)).getByRole('button', { name: 'Unmute audio' }));
+    await click('2×');
+    await user.click(screen.getByLabelText('Auto-next'));
+    const primary = tile(3).querySelector('video')!;
+    primary.currentTime = 125;
+    fireEvent.timeUpdate(primary);
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:02:05');
+    await click('1h');
+    await click('Pan timeline later');
+    const bar = () => screen.getByTestId('recording-timeline-bar');
+    const pannedOffset = bar().dataset.offsetMs;
+    leave();
+
+    await visit([3, 2]);
+    expect(screen.getByLabelText('Date')).toHaveValue(today);
+    expect(tile(2).querySelector('video')?.muted).toBe(false);
+    expect(tile(3).querySelector('video')?.muted).toBe(true);
+    expect(tile(3).querySelector('video')?.playbackRate).toBe(2);
+    expect(screen.getByLabelText('Auto-next')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '1h' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:00:00');
+    expect(bar().dataset.offsetMs).not.toBe(pannedOffset);
+    expect(screen.getByTestId('timeline-playhead')).toHaveStyle({ left: '50%' });
+  });
+
+  it('continues muted when autoplay with saved audio is blocked and keeps the explicit choice', async () => {
+    const { click, visit } = setupRecordingVisits();
+    const leave = await visit();
+    await click('Unmute audio');
+    leave();
+
+    const play = vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+    play.mockRejectedValueOnce(new DOMException('Gesture required', 'NotAllowedError'));
+    const leaveMuted = await visit();
+    const video = () => screen.getByTestId('sync-player-tile-cam-1').querySelector('video')!;
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+    expect(video().muted).toBe(true);
+    expect(await screen.findByRole('button', { name: 'Unmute audio' })).toBeEnabled();
+    leaveMuted();
+
+    await visit();
+    expect(video().muted).toBe(false);
+  });
+
+  it('opens an event link temporarily and remembers explicit sync and single modes with one camera', async () => {
+    const { click, visit } = setupRecordingVisits();
+    const leave = await visit();
+    await click('Camera 2');
+    await click('Sync (2×2)');
+    leave();
+
+    const at = new Date(2026, 11, 9, 8, 5).toISOString();
+    const leaveEvent = await visit([3], `/recordings?camera_id=cam-3&date=2026-12-09&at=${at}`);
+    expect(screen.getByTestId('sync-player-tile-cam-3').querySelector('video')?.currentTime).toBe(
+      300,
+    );
+    leaveEvent();
+
+    const leaveSync = await visit([2]);
+    expect(screen.getByRole('button', { name: 'Sync (2×2)' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await click('Single (1×1)');
+    leaveSync();
+
+    await visit([2]);
+    expect(screen.getByRole('button', { name: 'Single (1×1)' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('drops deleted cameras on return and falls back to the first available camera', async () => {
+    const { cameras, click, visit } = setupRecordingVisits();
+    const leave = await visit();
+    await click('Camera 3');
+    await click('Add Camera 2 to 2×2 sync');
+    leave();
+
+    cameras.pop();
+    const leaveRemaining = await visit([2]);
+    leaveRemaining();
+
+    cameras.splice(1, 1, makeCamera(4));
+    await visit([1]);
+  });
 
   function loadVideo(video: HTMLVideoElement, duration: number) {
     Object.defineProperty(video, 'duration', { configurable: true, value: duration });
@@ -541,6 +693,37 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     loadVideo(reopened, 10);
     expect(reopened.currentTime).toBe(6);
     expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
+  });
+
+  it('keeps a growing file mounted while a peer crosses its last flushed frame with auto-next off', async () => {
+    const clip: RecordingSegment = {
+      ...playerSegment(1, 'growing', 0, 5),
+      status: 'recording',
+      ended_at: null,
+    };
+    const user = renderRecordingPlayer([clip]);
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+    await user.click(screen.getByLabelText('Auto-next'));
+    const video = tile.querySelector('video')!;
+    const peer = screen.getByTestId('sync-player-tile-cam-2').querySelector('video')!;
+    const src = video.src;
+    loadVideo(video, 5);
+    finishVideo(video);
+    peer.currentTime = 6.5;
+    fireEvent.timeUpdate(peer);
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:00:06');
+    expect(tile.querySelector('video')).toBe(video);
+    expect(video.src).toBe(src);
+
+    clip.size_bytes *= 2;
+    clip.duration_ms = 10_000;
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(video.src).not.toBe(src));
+    loadVideo(video, 10);
+    expect(video.currentTime).toBe(6.5);
+    expect(tile.querySelector('video')).toBe(video);
+    expect(peer.currentTime).toBe(6.5);
   });
 
   it('shows recording status until the active segment has duration and size', async () => {
@@ -753,26 +936,12 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     await user.click(screen.getByLabelText(/Main Stream URL/i));
     await user.paste('rtsp://192.0.2.77:554/stream1');
 
-    // Storage directory & quota overrides
-    await user.click(screen.getByLabelText(/Custom Storage Directory/i));
-    await user.paste('/mnt/hdd2/owl');
-    const quotaInput = screen.getByLabelText(/Max Storage Quota/i);
-    await user.clear(quotaInput);
-    await user.paste('50');
-
-    // Remote backup custom targets
-    await user.click(screen.getByLabelText('Remote Backup Policy'));
+    // Remote backup custom targets (shown inline under Remote Backup Upload when targets exist)
+    await user.click(await screen.findByLabelText('Remote Backup Policy'));
     await user.click(screen.getByRole('option', { name: 'Custom Targets' }));
     await user.click(await screen.findByLabelText('Octopus Tape (Octopus)'));
 
-    // Event auto-screenshot mode & interval
-    await user.click(screen.getByLabelText('Event Auto-Screenshot'));
-    await user.click(screen.getByRole('option', { name: 'Always On' }));
-    const camInterval = screen.getByLabelText(/Min Screenshot Interval/i);
-    await user.clear(camInterval);
-    await user.paste('5');
-
-    // Enable AI detection and set confidence + cat label
+    // Enable AI detection and set inline confidence + cat label
     await user.click(screen.getByLabelText('Local AI Object Detection (YOLO)'));
     const confInput = screen.getByLabelText(/Min Confidence/i);
     await user.clear(confInput);
@@ -780,7 +949,21 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     await user.click(screen.getByLabelText(/Target Labels/i));
     await user.paste('cat, person');
 
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // Expand Advanced Settings for storage directory, quota, and event auto-screenshot overrides
+    await user.click(screen.getByTestId('camera-advanced-toggle'));
+    await user.click(screen.getByLabelText(/Custom Storage Directory/i));
+    await user.paste('/mnt/hdd2/owl');
+    const quotaInput = screen.getByLabelText(/Max Storage Quota/i);
+    await user.clear(quotaInput);
+    await user.paste('50');
+
+    await user.click(screen.getByLabelText('Event Auto-Screenshot'));
+    await user.click(screen.getByRole('option', { name: 'Always On' }));
+    const camInterval = screen.getByLabelText(/Min Screenshot Interval/i);
+    await user.clear(camInterval);
+    await user.paste('5');
+
+    await user.click(screen.getByRole('button', { name: 'Add Camera' }));
 
     await waitFor(() => {
       expect(cameraCreateBodies).toHaveLength(1);
@@ -876,7 +1059,7 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     expect(screen.getByTestId('telemetry-gpu-card')).toHaveTextContent('Not detected');
     unmountBar();
 
-    // Verify RelayUrlsDialog API Key examples
+    // Verify RelayUrlsDialog authenticated URLs (?token, HTTP Basic Auth, RTSP api:<API_KEY>, CLI)
     renderWithProviders(
       <RelayUrlsDialog
         camera={makeCamera(1)}
@@ -886,8 +1069,22 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
       />,
     );
     expect(screen.getByText('API Key Integration Examples')).toBeInTheDocument();
+    expect(screen.queryByText(/^rtsp:\/\/[^@]+:8554\/camera-1\/main$/)).not.toBeInTheDocument();
     expect(screen.getByText(/rtsp:\/\/api:<API_KEY>@.*:8554\/camera-1\/main/)).toBeInTheDocument();
-    expect(screen.getByText(/\/api\/v1\/cameras\/camera-1\/snapshot\.jpg/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/\/api\/v1\/cameras\/camera-1\/streams\/main\/live\.mp4\?token=<API_KEY>/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/\/api\/v1\/cameras\/camera-1\/snapshot\.jpg\?token=<API_KEY>/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/https?:\/\/api:<API_KEY>@.*\/api\/v1\/cameras\/camera-1\/snapshot\.jpg$/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /curl -H "X-API-Key: <API_KEY>" ".*\/api\/v1\/cameras\/camera-1\/snapshot\.jpg"/,
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(/\/api\/v1\/events\?camera_id=camera-1&has_snapshot=true/),
     ).toBeInTheDocument();
@@ -948,6 +1145,49 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     expect(tile1.querySelector('video')?.src).toContain('/recordings/rec-c1-2/stream');
     expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:15:00');
   });
+
+  it.each(['primary', 'peer'])(
+    'keeps both tiles across a cut when the %s drains first',
+    async (firstToEnd) => {
+      const current = playerSegment(1, 'first', 0, 60);
+      const next: RecordingSegment = {
+        ...playerSegment(1, 'next', 1),
+        status: 'recording',
+        ended_at: null,
+      };
+      next.started_at = new Date(Date.parse(next.started_at) + 12).toISOString();
+      current.ended_at = next.started_at;
+      const peerClip = playerSegment(2, 'peer', 0, 60.005);
+      const growing: RecordingSegment = {
+        ...playerSegment(2, 'peer-next', 1, 0),
+        started_at: new Date(Date.parse(next.started_at) + 5).toISOString(),
+        status: 'recording',
+        ended_at: null,
+      };
+      peerClip.ended_at = growing.started_at;
+      const user = renderRecordingPlayer([current, next], [peerClip, growing]);
+      const first = await screen.findByTestId('sync-player-tile-cam-1');
+      await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+      const primary = first.querySelector('video')!;
+      const peer = screen.getByTestId('sync-player-tile-cam-2').querySelector('video')!;
+      loadVideo(primary, 60);
+      loadVideo(peer, 60.005);
+      primary.currentTime = 59.96;
+      fireEvent.timeUpdate(primary);
+      const [firstVideo, lastVideo] = firstToEnd === 'primary' ? [primary, peer] : [peer, primary];
+      finishVideo(firstVideo);
+      expect(firstVideo).toBeInTheDocument();
+      finishVideo(lastVideo);
+      expect(peer).toBeInTheDocument();
+      const successor = first.querySelector('video')!;
+      expect(successor.src).toContain('/recordings/next/stream');
+      successor.currentTime = 0.2;
+      fireEvent.timeUpdate(successor);
+      expect(peer).not.toBeInTheDocument();
+      expect(screen.getByTestId('sync-player-tile-cam-2')).toHaveTextContent('Recording');
+      expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
+    },
+  );
 
   it('hands the clock to a surviving camera when the primary file is shorter than its metadata', async () => {
     const user = renderRecordingPlayer(

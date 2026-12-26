@@ -5,13 +5,14 @@ import Stack from '@mui/material/Stack';
 import Toolbar from '@mui/material/Toolbar';
 import Typography from '@mui/material/Typography';
 import { useI18n } from '../i18n/context';
+import { getOwlSurfaces } from '../theme/palette';
 import { ThemeLangControls } from './ThemeLangControls';
 
 function BrandHeader({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
-  const iconSize = compact ? 24 : 26;
+  const iconSize = compact ? 22 : 24;
   return (
-    <Stack direction="row" spacing={0.75} alignItems="center">
+    <Stack direction="row" spacing={1} alignItems="center">
       <Box
         component="img"
         src="/favicon.svg"
@@ -20,8 +21,8 @@ function BrandHeader({ compact = false }: { compact?: boolean }) {
       />
       <Typography
         variant={compact ? 'subtitle1' : 'h6'}
-        color="primary"
-        sx={{ fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1 }}
+        color="text.primary"
+        sx={{ fontWeight: 700, letterSpacing: '-0.025em', lineHeight: 1 }}
       >
         {t('app.name')}
       </Typography>
@@ -48,15 +49,15 @@ export function TopBar({
   return (
     <AppBar
       position="sticky"
-      color="default"
+      color="inherit"
       elevation={0}
-      sx={{
-        bgcolor: 'background.paper',
+      sx={(theme) => ({
+        bgcolor: getOwlSurfaces(theme).chrome,
         borderBottom: 1,
         borderColor: 'divider',
         flexShrink: 0,
         pt: 'env(safe-area-inset-top, 0px)',
-      }}
+      })}
     >
       <Toolbar
         variant="dense"

@@ -260,7 +260,7 @@ export function ApiKeysTab() {
           <Typography variant="body2" sx={{ mb: 1 }}>
             {t('keys.newKeyAlertBody')}
           </Typography>
-          <MonoBadge value={newRawKey} copyable tone="primary" />
+          <MonoBadge value={newRawKey} copyable />
         </Alert>
       )}
 

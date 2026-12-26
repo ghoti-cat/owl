@@ -91,7 +91,7 @@ export function RecordingVideoControls({
         position: mode === 'theater' ? 'fixed' : 'absolute',
         inset: 0,
         zIndex: mode === 'theater' ? 'modal' : undefined,
-        bgcolor: '#050b0a',
+        bgcolor: '#070a0f',
         overflow: 'hidden',
         '@media (hover: hover) and (min-width: 600px)': {
           '&:not(:hover):not(:focus-within) > [role="group"]': { opacity: fullscreen ? 1 : 0 },
@@ -114,16 +114,16 @@ export function RecordingVideoControls({
           py: 0.25,
           px: 0.75,
           borderRadius: 99,
-          bgcolor: 'rgba(6, 14, 13, 0.8)',
+          bgcolor: 'rgba(10, 14, 20, 0.82)',
           backdropFilter: 'blur(8px)',
-          border: '1px solid rgba(94, 234, 212, 0.22)',
-          color: '#e6f7f4',
+          border: '1px solid rgba(148, 163, 184, 0.24)',
+          color: '#f1f5f9',
           transition: 'opacity 180ms ease',
           '& .MuiIconButton-root': {
             minWidth: { xs: 44, sm: 32 },
             minHeight: { xs: 44, sm: 32 },
             '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 },
-            '&:hover': { bgcolor: 'rgba(0, 184, 148, 0.28)' },
+            '&:hover': { bgcolor: 'rgba(148, 163, 184, 0.22)' },
           },
         }}
       >

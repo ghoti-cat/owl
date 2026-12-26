@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Camera } from '../api/types';
@@ -60,9 +60,10 @@ function renderCamerasPage() {
   return renderWithProviders(<CamerasPage />, { streamToken: 'tok-1' });
 }
 
-describe('cameras management, probe, and control UI', () => {
-  it('probes a Tapo camera and auto-fills stream URLs before creating it', async () => {
+describe('cameras management, 3-tab onboarding, auto-probe on save, and control UI', () => {
+  it('switches across the 3 protocol tabs, hides redundant RTSP fields on Tapo, tests connection, and creates camera', async () => {
     const calls: string[] = [];
+    const createBodies: Record<string, unknown>[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
@@ -107,6 +108,7 @@ describe('cameras management, probe, and control UI', () => {
         });
       }
       if (url === '/api/v1/cameras' && method === 'POST') {
+        createBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
         return jsonResponse({ ...SAMPLE_CAMERA, id: 'cam-2', name: 'Porch' }, 201);
       }
       return jsonResponse({}, 404);
@@ -118,37 +120,146 @@ describe('cameras management, probe, and control UI', () => {
     expect(await screen.findByText('Living Room')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Add Camera' }));
-    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
-    const control = screen.getByRole('combobox', { name: /Control Interface/i });
-    expect(control).toAppearAfter(screen.getByLabelText(/Main Stream URL/i));
-    expect(control).toHaveTextContent('None');
-    expect(screen.queryByLabelText(/Camera Host/i)).not.toBeInTheDocument();
-    await user.click(control);
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'None',
-      'ONVIF',
-      'Tapo',
-    ]);
-    await user.click(screen.getByRole('option', { name: 'Tapo' }));
+    const dialog = screen.getByRole('dialog');
+    const tablist = within(dialog).getByRole('tablist');
+    expect(
+      within(tablist)
+        .getAllByRole('tab')
+        .map((t) => t.textContent),
+    ).toEqual(['Generic RTSP', 'ONVIF', 'TP-Link Tapo']);
 
-    expect(screen.getByLabelText('ONVIF Port')).toHaveValue(2020);
-    expect(screen.getByLabelText('Tapo HTTPS Port')).toHaveValue(443);
+    // Generic RTSP tab shows stream URLs without device IP/port inputs
+    expect(within(dialog).getByLabelText(/Main Stream URL/i)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Camera IP Address/i)).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText(/Camera Name/i), 'Porch');
-    await user.type(screen.getByLabelText(/Camera Host/i), '127.0.0.2');
-    await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
+    // Switching to TP-Link Tapo tab hides raw RTSP URL fields from main view and shows IP + accounts
+    await user.click(within(tablist).getByRole('tab', { name: 'TP-Link Tapo' }));
+    expect(within(dialog).queryByLabelText(/Main Stream URL/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Camera IP Address/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/TP-Link Account Password/i)).toBeInTheDocument();
 
-    expect(await screen.findByText(/Detected TP-Link Tapo C225/i)).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/Camera Name/i), 'Porch');
+    await user.type(within(dialog).getByLabelText(/Camera IP Address/i), '127.0.0.2');
+    await user.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+
+    expect(await screen.findByText(/Connected to TP-Link Tapo C225/i)).toBeInTheDocument();
     expect(
       screen.getByText(/Tapo HTTPS control unavailable: enable Third-Party Compatibility/i),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText(/Main Stream URL/i)).toHaveValue('rtsp://127.0.0.2:554/stream1');
-    expect(screen.getByLabelText(/Sub Stream URL/i)).toHaveValue('rtsp://127.0.0.2:554/stream2');
 
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // Expand Advanced Settings to verify default ports 2020/443 and auto-filled stream overrides
+    await user.click(within(dialog).getByTestId('camera-advanced-toggle'));
+    expect(within(dialog).getByLabelText('ONVIF Port')).toHaveValue(2020);
+    expect(within(dialog).getByLabelText('Tapo HTTPS Port')).toHaveValue(443);
+    expect(within(dialog).getByLabelText(/Main Stream URL/i)).toHaveValue(
+      'rtsp://127.0.0.2:554/stream1',
+    );
+    expect(within(dialog).getByLabelText(/Sub Stream URL/i)).toHaveValue(
+      'rtsp://127.0.0.2:554/stream2',
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: 'Add Camera' }));
     await waitFor(() => {
       expect(calls).toContain('POST /api/v1/cameras');
     });
+    expect(createBodies[0]?.capabilities).toMatchObject({
+      ptz: true,
+      privacy_mode: true,
+      night_vision: true,
+    });
+  });
+
+  it('automatically probes capabilities on save when user adds a Tapo camera without clicking Test Connection', async () => {
+    const calls: string[] = [];
+    const createBodies: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      calls.push(`${method} ${url}`);
+
+      if (url === '/api/v1/cameras/probe' && method === 'POST') {
+        return jsonResponse({
+          protocol: 'tapo',
+          host: '192.0.2.66',
+          main_stream_url: 'rtsp://192.0.2.66:554/stream1',
+          sub_stream_url: 'rtsp://192.0.2.66:554/stream2',
+          snapshot_url: '',
+          onvif_profile_main: 'profile_1',
+          onvif_profile_sub: 'profile_2',
+          capabilities: SAMPLE_CAMERA.capabilities,
+          device_info: {
+            manufacturer: 'TP-Link',
+            model: 'Tapo C210',
+            firmware_version: '1.3.0',
+            serial_number: 'SN66',
+          },
+        });
+      }
+      if (url === '/api/v1/cameras' && method === 'POST') {
+        createBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return jsonResponse({ ...SAMPLE_CAMERA, id: 'cam-auto', name: 'Garage' }, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onSaved = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    renderWithProviders(
+      <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={onSaved} />,
+    );
+
+    // User first typed RTSP URL in Generic RTSP tab, then switched to Tapo tab -> auto-extracts IP & credentials!
+    await user.type(screen.getByLabelText(/Camera Name/i), 'Garage');
+    await user.type(
+      screen.getByLabelText(/Main Stream URL/i),
+      'rtsp://localcam:Secret99@192.0.2.66:554/stream1',
+    );
+    await user.click(screen.getByRole('tab', { name: 'TP-Link Tapo' }));
+
+    expect(screen.getByLabelText(/Camera IP Address/i)).toHaveValue('192.0.2.66');
+    expect(screen.getByLabelText(/Camera Account Username/i)).toHaveValue('localcam');
+    expect(screen.getByLabelText(/Camera Account Password/i)).toHaveValue('Secret99');
+
+    // Click Add Camera directly WITHOUT clicking Test Connection!
+    await user.click(screen.getByRole('button', { name: 'Add Camera' }));
+
+    await waitFor(() => {
+      expect(createBodies).toHaveLength(1);
+    });
+    expect(calls).toContain('POST /api/v1/cameras/probe');
+    expect(createBodies[0]).toMatchObject({
+      name: 'Garage',
+      protocol: 'tapo',
+      host: '192.0.2.66',
+      username: 'localcam',
+      capabilities: {
+        ptz: true,
+        presets: true,
+        privacy_mode: true,
+        led_control: true,
+        night_vision: true,
+      },
+      device_info: {
+        manufacturer: 'TP-Link',
+        model: 'Tapo C210',
+      },
+    });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders localized 3-tab Chinese onboarding copy cleanly', async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWithProviders(
+      <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={() => undefined} />,
+      { browserLanguage: 'zh-CN' },
+    );
+
+    expect(screen.getByRole('tab', { name: '通用RTSP' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'ONVIF设备' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Tapo摄像头' }));
+    expect(screen.getByLabelText(/摄像头IP地址/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/本地摄像头账号/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/TP-Link云账号密码/)).toBeInTheDocument();
   });
 
   it('sends PTZ, preset, and Tapo privacy commands from the CameraControlDrawer', async () => {
@@ -193,6 +304,7 @@ describe('cameras management, probe, and control UI', () => {
     await user.click(screen.getByRole('button', { name: 'Control' }));
 
     expect(await screen.findByText('Camera Control — Living Room')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh control capabilities' })).toBeEnabled();
     expect(await screen.findByText('Doorway')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Tilt up' }));
@@ -246,7 +358,7 @@ describe('cameras management, probe, and control UI', () => {
     expect(privacyToggle).not.toBeChecked();
   });
 
-  it('disables control without resubmitting either saved RTSP URL on edit', async () => {
+  it('switches to Generic RTSP without resubmitting either saved RTSP URL on edit', async () => {
     const patches: Record<string, unknown>[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -282,13 +394,13 @@ describe('cameras management, probe, and control UI', () => {
     expect(await screen.findByText('Living Room')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    const control = screen.getByRole('combobox', { name: /Control Interface/i });
-    expect(control).toHaveTextContent('Tapo');
-    await user.type(screen.getByLabelText('Tapo Account / Control Password'), 'test-only');
-    await user.click(control);
-    await user.click(screen.getByRole('option', { name: 'None' }));
-    expect(screen.queryByLabelText(/Camera Host/i)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Probe Stream Format' })).toBeEnabled();
+    const tapoTab = screen.getByRole('tab', { name: 'TP-Link Tapo' });
+    expect(tapoTab).toHaveAttribute('aria-selected', 'true');
+    await user.type(screen.getByLabelText(/TP-Link Account Password/i), 'test-only');
+
+    await user.click(screen.getByRole('tab', { name: 'Generic RTSP' }));
+    expect(screen.queryByLabelText(/Camera IP Address/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Detect Stream' })).toBeEnabled();
     const mainInput = screen.getByLabelText(/Main Stream URL/i);
     const subInput = screen.getByLabelText(/Sub Stream URL/i);
     expect(mainInput).toHaveValue('');
@@ -342,7 +454,7 @@ describe('cameras management, probe, and control UI', () => {
     expect(subInput).toHaveAttribute('placeholder', 'rtsp://192.0.2.50:554/sub');
     expect(mainInput).toHaveValue('');
     expect(subInput).toHaveValue('');
-    await user.click(screen.getByRole('button', { name: 'Probe Stream Format' }));
+    await user.click(screen.getByRole('button', { name: 'Detect Stream' }));
     expect(await screen.findByTestId('detected-stream-info')).toBeInTheDocument();
     expect(probe).toMatchObject({
       camera_id: camera.id,
@@ -420,7 +532,7 @@ describe('cameras management, probe, and control UI', () => {
     await user.type(mainInput, rawMainUrl);
     await user.type(subInput, rawSubUrl);
 
-    const probeBtn = screen.getByRole('button', { name: 'Probe Stream Format' });
+    const probeBtn = screen.getByRole('button', { name: 'Detect Stream' });
     await user.click(probeBtn);
     await waitFor(() => {
       expect(probeBodies).toHaveLength(1);
@@ -436,7 +548,7 @@ describe('cameras management, probe, and control UI', () => {
     expect(probeBodies[1]?.sub_stream_url).toBe(rawSubUrl);
     expect(mainInput).toHaveValue(rawMainUrl);
 
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Add Camera' }));
     await waitFor(() => {
       expect(createBodies).toHaveLength(1);
     });
@@ -472,20 +584,21 @@ describe('cameras management, probe, and control UI', () => {
       <CameraFormDialog open camera={null} onClose={() => undefined} onSaved={() => undefined} />,
     );
 
-    await user.click(screen.getByRole('combobox', { name: /Control Interface/i }));
-    await user.click(screen.getByRole('option', { name: 'ONVIF' }));
+    await user.click(screen.getByRole('tab', { name: 'ONVIF' }));
     expect(screen.getByLabelText('ONVIF Port')).toHaveValue(80);
     expect(screen.queryByLabelText('Tapo HTTPS Port')).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/Camera Host/i), '192.0.2.51');
     await user.type(screen.getByLabelText(/Camera Account Username/i), 'onvifuser');
+
+    await user.click(screen.getByTestId('camera-advanced-toggle'));
     await user.type(
       screen.getByLabelText(/Sub Stream URL/i),
       'rtsp://onvifuser:KeepMe99@192.0.2.51:554/stream2',
     );
 
-    await user.click(screen.getByRole('button', { name: 'Probe & Auto-Fill' }));
+    await user.click(screen.getByRole('button', { name: 'Test Connection' }));
 
-    expect(await screen.findByText(/Detected TestCam ONVIF-1/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Connected to TestCam ONVIF-1/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Main Stream URL/i)).toHaveValue('rtsp://192.0.2.51:554/stream1');
     expect(screen.getByLabelText(/Sub Stream URL/i)).toHaveValue(
       'rtsp://onvifuser:KeepMe99@192.0.2.51:554/stream2',

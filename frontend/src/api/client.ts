@@ -23,6 +23,7 @@ import type {
   NightVisionMode,
   OperationLog,
   OverviewResponse,
+  RecordingSegment,
   RecordingsListResponse,
   StoragePruneResponse,
   StreamTokenResponse,
@@ -279,6 +280,12 @@ export const api = {
       })}`,
       { signal },
     ),
+  getRecording: (id: string, atMs?: number, signal?: AbortSignal) =>
+    apiRequest<
+      RecordingSegment & {
+        playback?: { init_bytes: number; offset: number; mime_codec: string };
+      }
+    >(`/recordings/${encodePath(id)}${buildQuery({ at_ms: atMs })}`, { signal }),
   deleteRecording: (recordingId: string) =>
     apiRequest<void>(`/recordings/${encodePath(recordingId)}`, { method: 'DELETE' }),
 

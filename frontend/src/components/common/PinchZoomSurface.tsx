@@ -245,10 +245,10 @@ export function PinchZoomSurface({
             height: 26,
             fontWeight: 700,
             fontSize: '0.72rem',
-            bgcolor: 'rgba(6, 14, 13, 0.84)',
-            color: '#5eead4',
-            border: '1px solid rgba(94, 234, 212, 0.45)',
-            '&:hover': { bgcolor: 'rgba(0, 184, 148, 0.3)' },
+            bgcolor: 'rgba(10, 14, 20, 0.86)',
+            color: '#f1f5f9',
+            border: '1px solid rgba(148, 163, 184, 0.32)',
+            '&:hover': { bgcolor: 'rgba(30, 41, 59, 0.9)' },
           }}
         />
       )}

@@ -33,6 +33,7 @@ import { useI18n } from '../i18n/context';
 import type { TranslationKey } from '../i18n/en';
 import { PwaInstallDialog } from '../pwa/PwaInstallDialog';
 import { usePwaInstall } from '../pwa/usePwaInstall';
+import { getOwlSurfaces } from '../theme/palette';
 import { formatRole } from '../utils/labels';
 import { ThemeLangControls } from './ThemeLangControls';
 import { TopBar } from './TopBar';
@@ -123,8 +124,16 @@ function SidebarNav() {
   const visibleEntries = getVisibleEntries(isAdmin, me?.role === 'relay');
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', width: 248 }}>
-      <List sx={{ px: 1.25, py: 1.5, flex: 1, overflowY: 'auto' }}>
+    <Box
+      sx={(theme) => ({
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        width: 244,
+        bgcolor: getOwlSurfaces(theme).chrome,
+      })}
+    >
+      <List sx={{ px: 1.25, py: 1.25, flex: 1, overflowY: 'auto' }}>
         {visibleEntries.map((item) => {
           const active = isRouteActive(location.pathname, item.to);
           return (
@@ -134,29 +143,62 @@ function SidebarNav() {
               to={item.to}
               selected={active}
               sx={(theme) => ({
-                borderRadius: 1.5,
-                mb: 0.5,
-                borderLeft: '3px solid transparent',
+                position: 'relative',
+                borderRadius: '6px',
+                minHeight: 36,
+                py: 0.625,
+                px: 1.25,
+                mb: 0.375,
+                color: 'text.secondary',
+                '& .MuiListItemIcon-root': { color: 'text.secondary' },
                 '&.Mui-selected': {
-                  bgcolor: alpha(theme.palette.primary.main, 0.14),
-                  color: theme.palette.primary.main,
-                  borderLeftColor: theme.palette.primary.main,
-                  '& .MuiListItemIcon-root': { color: 'inherit' },
-                  '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22) },
+                  bgcolor: alpha(
+                    theme.palette.primary.main,
+                    theme.palette.mode === 'dark' ? 0.14 : 0.09,
+                  ),
+                  color: theme.palette.mode === 'dark' ? '#f8fafc' : theme.palette.primary.dark,
+                  '& .MuiListItemIcon-root': { color: theme.palette.primary.main },
+                  '&::before': {
+                    content: '""',
+                    position: 'absolute',
+                    left: 0,
+                    top: 7,
+                    bottom: 7,
+                    width: 3,
+                    borderRadius: '0 2px 2px 0',
+                    bgcolor: theme.palette.primary.main,
+                  },
+                  '&:hover': {
+                    bgcolor: alpha(
+                      theme.palette.primary.main,
+                      theme.palette.mode === 'dark' ? 0.2 : 0.13,
+                    ),
+                  },
                 },
               })}
             >
-              <ListItemIcon sx={{ minWidth: 27 }}>{item.icon}</ListItemIcon>
+              <ListItemIcon sx={{ minWidth: 28 }}>{item.icon}</ListItemIcon>
               <ListItemText
                 primary={t(item.labelKey)}
-                primaryTypographyProps={{ variant: 'body2', fontWeight: active ? 600 : 500 }}
+                primaryTypographyProps={{
+                  fontSize: '0.84375rem',
+                  fontWeight: active ? 600 : 500,
+                }}
               />
             </ListItemButton>
           );
         })}
       </List>
       {me && (
-        <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
+        <Box
+          sx={(theme) => ({
+            px: 1.75,
+            py: 1.25,
+            borderTop: 1,
+            borderColor: 'divider',
+            bgcolor: getOwlSurfaces(theme).recessed,
+          })}
+        >
           <UserBadgeRow />
         </Box>
       )}
@@ -373,9 +415,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           onClick={() => void signOut()}
           aria-label={t('auth.signOut')}
           color="inherit"
-          sx={{ width: 32, height: 32 }}
+          sx={(tTheme) => ({
+            width: 30,
+            height: 30,
+            borderRadius: '6px',
+            border: '1px solid',
+            borderColor: getOwlSurfaces(tTheme).border,
+          })}
         >
-          <LogoutIcon fontSize="small" />
+          <LogoutIcon sx={{ fontSize: 16 }} />
         </IconButton>
       </Tooltip>
     </>
@@ -424,11 +472,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         {!isMobile && (
           <Paper
             square
-            sx={{
+            sx={(tTheme) => ({
               borderRight: 1,
               borderColor: 'divider',
+              bgcolor: getOwlSurfaces(tTheme).chrome,
               flexShrink: 0,
-            }}
+            })}
           >
             <Box sx={{ position: 'sticky', top: 56, height: 'calc(100dvh - 56px)' }}>
               <SidebarNav />

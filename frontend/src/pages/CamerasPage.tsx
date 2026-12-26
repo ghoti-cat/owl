@@ -8,11 +8,13 @@ import Checkbox from '@mui/material/Checkbox';
 import Chip, { type ChipProps } from '@mui/material/Chip';
 import Divider from '@mui/material/Divider';
 import FormControlLabel from '@mui/material/FormControlLabel';
+import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
+import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
@@ -23,6 +25,7 @@ import LinkIcon from '@mui/icons-material/Link';
 import RadarIcon from '@mui/icons-material/Radar';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
+import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import { api } from '../api/client';
 import type { Camera, CameraMode, DiscoveredOnvifDevice } from '../api/types';
 import { useAuth } from '../auth/context';
@@ -53,14 +56,33 @@ import { RelayUrlsDialog } from './cameras/RelayUrlsDialog';
 
 const MODE_COLORS: Record<CameraMode, ChipProps['color']> = {
   continuous: 'primary',
-  event: 'secondary',
-  watch_only: 'info',
+  event: 'info',
+  watch_only: 'default',
   disabled: 'default',
 };
 
 interface CamerasPageData {
   cameras: Camera[];
   rtspInfo: { enabled: boolean; listen_addr: string };
+}
+
+function StatusDot({ color }: { color: 'default' | 'success' | 'warning' | 'error' }) {
+  return (
+    <Box
+      component="span"
+      sx={{
+        width: 8,
+        height: 8,
+        borderRadius: '50%',
+        flexShrink: 0,
+        bgcolor: color === 'default' ? 'text.disabled' : `${color}.main`,
+      }}
+    />
+  );
+}
+
+function formatCameraSubtitle(cam: Camera): string {
+  return [cam.device_info?.model, cam.host, cam.slug].filter(Boolean).join(' · ');
 }
 
 interface CameraActionsProps {
@@ -83,58 +105,131 @@ function CameraActionButtons({
   onDelete,
 }: CameraActionsProps) {
   const { t } = useI18n();
-  const btnSx = touchSized ? { minHeight: 40 } : undefined;
+
+  if (touchSized) {
+    const btnSx = { minHeight: 40 };
+    return (
+      <Stack direction="row" spacing={0.75} justifyContent="flex-start" flexWrap="wrap" useFlexGap>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<TuneOutlinedIcon fontSize="small" />}
+          onClick={() => onControl(cam.id)}
+          sx={btnSx}
+        >
+          {t('live.controlButton')}
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<LinkIcon fontSize="small" />}
+          onClick={() => onRelay(cam)}
+          sx={btnSx}
+        >
+          {t('cameras.relayUrls')}
+        </Button>
+        {isAdmin && (
+          <>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<EditOutlinedIcon fontSize="small" />}
+              onClick={() => onEdit(cam)}
+              sx={btnSx}
+            >
+              {t('common.edit')}
+            </Button>
+            <Button
+              size="small"
+              color="error"
+              variant="outlined"
+              startIcon={<DeleteOutlineIcon fontSize="small" />}
+              onClick={() => onDelete(cam)}
+              sx={btnSx}
+            >
+              {t('common.delete')}
+            </Button>
+          </>
+        )}
+      </Stack>
+    );
+  }
 
   return (
-    <Stack
-      direction="row"
-      spacing={0.75}
-      justifyContent="flex-start"
-      flexWrap={touchSized ? 'wrap' : 'nowrap'}
-      useFlexGap
-    >
-      <Button
-        size="small"
-        variant="outlined"
-        startIcon={<LinkIcon fontSize="small" />}
-        onClick={() => onRelay(cam)}
-        sx={btnSx}
-      >
-        {t('cameras.relayUrls')}
-      </Button>
+    <Stack direction="row" spacing={0.5} alignItems="center" justifyContent="flex-start">
       <Button
         size="small"
         variant="outlined"
         startIcon={<TuneOutlinedIcon fontSize="small" />}
         onClick={() => onControl(cam.id)}
-        sx={btnSx}
       >
         {t('live.controlButton')}
       </Button>
       {isAdmin && (
-        <>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<EditOutlinedIcon fontSize="small" />}
-            onClick={() => onEdit(cam)}
-            sx={btnSx}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<EditOutlinedIcon fontSize="small" />}
+          onClick={() => onEdit(cam)}
+        >
+          {t('common.edit')}
+        </Button>
+      )}
+      <Tooltip title={t('cameras.relayUrls')}>
+        <IconButton
+          size="small"
+          aria-label={t('cameras.relayUrls')}
+          onClick={() => onRelay(cam)}
+          sx={{ color: 'text.secondary' }}
+        >
+          <LinkIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      {isAdmin && (
+        <Tooltip title={t('common.delete')}>
+          <IconButton
             size="small"
             color="error"
-            variant="outlined"
-            startIcon={<DeleteOutlineIcon fontSize="small" />}
+            aria-label={t('common.delete')}
             onClick={() => onDelete(cam)}
-            sx={btnSx}
           >
-            {t('common.delete')}
-          </Button>
-        </>
+            <DeleteOutlineIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
       )}
     </Stack>
+  );
+}
+
+function CameraEmptyOnboarding({
+  isAdmin,
+  onAdd,
+  onDiscover,
+}: {
+  isAdmin: boolean;
+  onAdd: () => void;
+  onDiscover: () => void;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <EmptyState
+      icon={<VideocamOutlinedIcon />}
+      message={t('cameras.empty')}
+      description={t('cameras.emptyDesc')}
+      action={
+        isAdmin ? (
+          <Stack direction="row" spacing={1.25} justifyContent="center" flexWrap="wrap" useFlexGap>
+            <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={onAdd}>
+              {t('cameras.addButton')}
+            </Button>
+            <Button variant="outlined" size="small" startIcon={<RadarIcon />} onClick={onDiscover}>
+              {t('cameras.discoverButton')}
+            </Button>
+          </Stack>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -143,6 +238,8 @@ function CameraMobileCards({
   loading,
   isAdmin,
   renderTelemetry,
+  onAdd,
+  onDiscover,
   onRelay,
   onControl,
   onEdit,
@@ -152,6 +249,8 @@ function CameraMobileCards({
   loading: boolean;
   isAdmin: boolean;
   renderTelemetry: (cam: Camera) => ReactNode;
+  onAdd: () => void;
+  onDiscover: () => void;
   onRelay: (cam: Camera) => void;
   onControl: (camId: string) => void;
   onEdit: (cam: Camera) => void;
@@ -168,60 +267,72 @@ function CameraMobileCards({
   if (cameras.length === 0) {
     return (
       <Card>
-        <EmptyState message={t('cameras.empty')} />
+        <CameraEmptyOnboarding isAdmin={isAdmin} onAdd={onAdd} onDiscover={onDiscover} />
       </Card>
     );
   }
 
   return (
     <Stack spacing={1.5}>
-      {cameras.map((cam) => (
-        <Card key={cam.id}>
-          <CardContent>
-            <Stack spacing={1.25}>
-              <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="start">
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="subtitle1" fontWeight={700} noWrap>
-                    {cam.name}
+      {cameras.map((cam) => {
+        const status = cameraStatus(cam);
+        return (
+          <Card key={cam.id}>
+            <CardContent>
+              <Stack spacing={1.25}>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  justifyContent="space-between"
+                  alignItems="start"
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Stack direction="row" spacing={0.75} alignItems="center">
+                      <StatusDot color={status.color} />
+                      <Typography variant="subtitle1" fontWeight={700} noWrap>
+                        {cam.name}
+                      </Typography>
+                    </Stack>
+                    <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                      {formatCameraSubtitle(cam)}
+                    </Typography>
+                  </Box>
+                  <Chip
+                    size="small"
+                    color={MODE_COLORS[cam.mode] ?? 'default'}
+                    label={formatCameraMode(t, cam.mode)}
+                  />
+                </Stack>
+
+                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <MonoBadge value={formatCameraProtocol(t, cam.protocol)} />
+                  {cam.capabilities.ptz && <MonoBadge value={t('cameraForm.cap.ptz')} />}
+                  {cam.ai_detect_enabled && <MonoBadge value="AI" />}
+                  <Typography variant="caption" color="text.secondary">
+                    {cam.retention_days > 0
+                      ? t('cameras.retentionDays', { days: cam.retention_days })
+                      : t('cameras.retentionDefault')}
                   </Typography>
-                  <Typography variant="caption" color="text.secondary" display="block" noWrap>
-                    {cam.slug}
-                    {cam.device_info?.model ? ` · ${cam.device_info.model}` : ''}
-                  </Typography>
-                </Box>
-                <Chip
-                  size="small"
-                  color={MODE_COLORS[cam.mode] ?? 'default'}
-                  label={formatCameraMode(t, cam.mode)}
+                </Stack>
+
+                <Box>{renderTelemetry(cam)}</Box>
+
+                <Divider />
+
+                <CameraActionButtons
+                  cam={cam}
+                  isAdmin={isAdmin}
+                  touchSized
+                  onRelay={onRelay}
+                  onControl={onControl}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
                 />
               </Stack>
-
-              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                <MonoBadge value={formatCameraProtocol(t, cam.protocol)} tone="primary" />
-                <Typography variant="caption" color="text.secondary">
-                  {cam.retention_days > 0
-                    ? t('cameras.retentionDays', { days: cam.retention_days })
-                    : t('cameras.retentionDefault')}
-                </Typography>
-              </Stack>
-
-              <Box>{renderTelemetry(cam)}</Box>
-
-              <Divider />
-
-              <CameraActionButtons
-                cam={cam}
-                isAdmin={isAdmin}
-                touchSized
-                onRelay={onRelay}
-                onControl={onControl}
-                onEdit={onEdit}
-                onDelete={onDelete}
-              />
-            </Stack>
-          </CardContent>
-        </Card>
-      ))}
+            </CardContent>
+          </Card>
+        );
+      })}
     </Stack>
   );
 }
@@ -321,6 +432,7 @@ export function CamerasPage() {
     return (
       <Stack spacing={0.25}>
         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+          <StatusDot color={status.color} />
           <Typography
             variant="body2"
             fontWeight={600}
@@ -339,7 +451,7 @@ export function CamerasPage() {
           <Typography
             variant="caption"
             color="error"
-            sx={{ maxWidth: 260 }}
+            sx={{ maxWidth: 280 }}
             noWrap
             title={rt.last_error}
           >
@@ -395,6 +507,8 @@ export function CamerasPage() {
           loading={loading}
           isAdmin={isAdmin}
           renderTelemetry={renderTelemetry}
+          onAdd={handleOpenAdd}
+          onDiscover={() => setDiscoverOpen(true)}
           onRelay={setRelayCamera}
           onControl={setControlCameraId}
           onEdit={handleOpenEdit}
@@ -402,65 +516,76 @@ export function CamerasPage() {
         />
       ) : (
         <Card>
-          <AsyncTableContainer
-            loading={loading && cameras.length === 0}
-            empty={cameras.length === 0}
-            emptyMessage={t('cameras.empty')}
-          >
-            <TableHead>
-              <TableRow>
-                <TableCell>{t('cameras.col.name')}</TableCell>
-                <TableCell>{t('cameras.col.protocol')}</TableCell>
-                <TableCell>{t('cameras.col.mode')}</TableCell>
-                <TableCell>{t('cameras.col.telemetry')}</TableCell>
-                <TableCell>{t('cameras.col.retention')}</TableCell>
-                <TableCell>{t('common.actions')}</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {cameras.map((cam) => (
-                <TableRow key={cam.id} hover>
-                  <TableCell>
-                    <Stack spacing={0.25}>
-                      <Typography variant="body2" fontWeight={600}>
-                        {cam.name}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {cam.slug}
-                        {cam.device_info?.model ? ` · ${cam.device_info.model}` : ''}
-                      </Typography>
-                    </Stack>
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <MonoBadge value={formatCameraProtocol(t, cam.protocol)} tone="primary" />
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <Chip
-                      size="small"
-                      color={MODE_COLORS[cam.mode] ?? 'default'}
-                      label={formatCameraMode(t, cam.mode)}
-                    />
-                  </TableCell>
-                  <TableCell>{renderTelemetry(cam)}</TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    {cam.retention_days > 0
-                      ? t('cameras.retentionDays', { days: cam.retention_days })
-                      : t('cameras.retentionDefault')}
-                  </TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                    <CameraActionButtons
-                      cam={cam}
-                      isAdmin={isAdmin}
-                      onRelay={setRelayCamera}
-                      onControl={setControlCameraId}
-                      onEdit={handleOpenEdit}
-                      onDelete={handleRequestDelete}
-                    />
-                  </TableCell>
+          {!loading && cameras.length === 0 ? (
+            <CameraEmptyOnboarding
+              isAdmin={isAdmin}
+              onAdd={handleOpenAdd}
+              onDiscover={() => setDiscoverOpen(true)}
+            />
+          ) : (
+            <AsyncTableContainer
+              loading={loading && cameras.length === 0}
+              empty={cameras.length === 0}
+              emptyMessage={t('cameras.empty')}
+            >
+              <TableHead>
+                <TableRow>
+                  <TableCell>{t('cameras.col.name')}</TableCell>
+                  <TableCell>{t('cameras.col.protocol')}</TableCell>
+                  <TableCell>{t('cameras.col.mode')}</TableCell>
+                  <TableCell>{t('cameras.col.telemetry')}</TableCell>
+                  <TableCell>{t('cameras.col.retention')}</TableCell>
+                  <TableCell>{t('common.actions')}</TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-          </AsyncTableContainer>
+              </TableHead>
+              <TableBody>
+                {cameras.map((cam) => (
+                  <TableRow key={cam.id} hover>
+                    <TableCell>
+                      <Stack spacing={0.25}>
+                        <Typography variant="body2" fontWeight={600}>
+                          {cam.name}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {formatCameraSubtitle(cam)}
+                        </Typography>
+                      </Stack>
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <Stack direction="row" spacing={0.5} alignItems="center">
+                        <MonoBadge value={formatCameraProtocol(t, cam.protocol)} />
+                        {cam.capabilities.ptz && <MonoBadge value={t('cameraForm.cap.ptz')} />}
+                        {cam.ai_detect_enabled && <MonoBadge value="AI" />}
+                      </Stack>
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <Chip
+                        size="small"
+                        color={MODE_COLORS[cam.mode] ?? 'default'}
+                        label={formatCameraMode(t, cam.mode)}
+                      />
+                    </TableCell>
+                    <TableCell>{renderTelemetry(cam)}</TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {cam.retention_days > 0
+                        ? t('cameras.retentionDays', { days: cam.retention_days })
+                        : t('cameras.retentionDefault')}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      <CameraActionButtons
+                        cam={cam}
+                        isAdmin={isAdmin}
+                        onRelay={setRelayCamera}
+                        onControl={setControlCameraId}
+                        onEdit={handleOpenEdit}
+                        onDelete={handleRequestDelete}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </AsyncTableContainer>
+          )}
         </Card>
       )}
 

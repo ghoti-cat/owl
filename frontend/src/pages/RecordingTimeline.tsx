@@ -29,6 +29,7 @@ import { formatClock, formatDurationMs } from '../utils/format';
 import { formatEventType } from '../utils/labels';
 import {
   DAY_MS,
+  MIN_WINDOW_MS,
   type TimelineView,
   type useTimelineView,
   visibleSegmentRange,
@@ -36,7 +37,6 @@ import {
 
 const HOUR_MS = 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
-const MIN_WINDOW_MS = 5 * MINUTE_MS;
 const MAJOR_TICK_COUNT = 6;
 const MINOR_SUBDIVISIONS = 5;
 const EVENT_MARKER_COLOR = '#fb923c';

@@ -3,14 +3,14 @@ import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider } from '@mui/material/styles';
 import { useI18n } from '../i18n/context';
 import { THEME_STORAGE_KEY, useThemeMode } from './context';
-import { createOwlTheme } from './palette';
+import { createOwlTheme, DARK_SURFACES, LIGHT_SURFACES } from './palette';
 
 function ThemeColorSync() {
   const { resolvedMode } = useThemeMode();
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const color = resolvedMode === 'dark' ? '#101c1a' : '#ffffff';
+    const color = resolvedMode === 'dark' ? DARK_SURFACES.chrome : LIGHT_SURFACES.chrome;
     const existing = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
     if (existing.length === 0) {
       const meta = document.createElement('meta');

@@ -58,7 +58,7 @@ function TargetTypeBadge({ type }: { type: BackupTargetType }) {
   return (
     <Chip
       size="small"
-      color={type === 'octopus' ? 'primary' : 'secondary'}
+      color={type === 'octopus' ? 'primary' : 'info'}
       variant="outlined"
       label={t(`backup.type.${type}`)}
     />

@@ -195,7 +195,7 @@ describe('mobile PWA shell, service worker bypass, and responsive cards', () => 
     await user.click(screen.getByRole('button', { name: 'Dark' }));
     await waitFor(() => {
       const meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-      expect(meta?.content).toBe('#101c1a');
+      expect(meta?.content).toBe('#0e1219');
     });
   });
 

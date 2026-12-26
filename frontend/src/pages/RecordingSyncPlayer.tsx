@@ -19,15 +19,17 @@ import { MonoBadge } from '../components/MonoBadge';
 import { useI18n } from '../i18n/context';
 import { MONO_FONT_FAMILY } from '../theme/palette';
 import { formatBytes, formatClock, formatDateTime, formatDurationMs } from '../utils/format';
+import { getMseConstructor, playVideo } from '../utils/playVideo';
+import { startGrowingPlayback } from './recordings/growingPlayback';
 import { RecordingVideoControls } from './recordings/RecordingVideoControls';
-import type { SyncCameraSlot, useRecordingPlayback } from './recordings/useRecordingPlayback';
-
-const PLAYBACK_SPEEDS = [0.5, 1, 1.5, 2, 4, 8] as const;
+import {
+  PLAYBACK_SPEEDS,
+  type SyncCameraSlot,
+  type useRecordingPlayback,
+} from './recordings/useRecordingPlayback';
 
 type RecordingSyncPlayerProps = ReturnType<typeof useRecordingPlayback>['player'] & {
-  speed: number;
   streamToken: string;
-  onSpeedChange: (speed: number) => void;
   onRefresh: () => void;
 };
 
@@ -130,21 +132,29 @@ interface RecordingVideoProps {
   segment: RecordingSegment;
   cameraName: string;
   seekSec: number;
-  muted: boolean;
-  onToggleMute: () => void;
   isDriver: boolean;
   playback: RecordingSyncPlayerProps;
 }
 
-function RecordingVideo({
-  segment,
-  cameraName,
-  seekSec,
-  muted,
-  onToggleMute,
-  isDriver,
-  playback,
-}: RecordingVideoProps) {
+function isBuffered(ranges: TimeRanges, seconds: number) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= seconds && seconds < ranges.end(i)) return true;
+  }
+  return false;
+}
+
+function holdFrame(video: HTMLVideoElement, canvas: HTMLCanvasElement | null) {
+  if (!canvas || !video.videoWidth || video.readyState < 2) return;
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(video, 0, 0);
+    canvas.hidden = false;
+  }
+}
+
+function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: RecordingVideoProps) {
   const {
     speed,
     streamToken,
@@ -157,16 +167,20 @@ function RecordingVideo({
     onFailure,
   } = playback;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const muted = autoplayMuted || playback.audibleCamera !== segment.camera_id;
   const seekSecRef = useRef(seekSec);
   seekSecRef.current = seekSec;
 
   // Pin the current MP4 response across token renewals and progress polls.
-  const latest = useRef({ streamToken, segment });
-  latest.current = { streamToken, segment };
+  const latest = useRef({ streamToken, segment, playback });
+  latest.current = { streamToken, segment, playback };
   const [reloadSize, setReloadSize] = useState(0);
   const hasToken = Boolean(streamToken);
   const { id } = segment;
-  const waitingForMedia = segment.status === 'recording' && !segment.duration_ms;
+  const [nativeId, setNativeId] = useState<string | null>(null);
+  const availableMse = nativeId === id ? null : getMseConstructor();
+  const waitingForMedia = segment.status === 'recording' && !segment.duration_ms && !availableMse;
   const file = useMemo(() => {
     if (waitingForMedia) return;
     const { streamToken, segment } = latest.current;
@@ -179,6 +193,61 @@ function RecordingVideo({
   const src = file?.src;
   const grew = file?.segment.status === 'recording' && segment.size_bytes > file.segment.size_bytes;
   const shouldPlay = isPlaying && !scrubbing;
+  const [waitingAt, setWaitingAt] = useState<{ id: string; ms: number } | null>(null);
+  const heldFrame = useRef<HTMLCanvasElement>(null);
+  const dispose = useRef<(() => void) | null>(null);
+  const releaseFrame = useCallback(() => {
+    const canvas = heldFrame.current;
+    if (!canvas || canvas.hidden) return;
+    canvas.hidden = true;
+    canvas.width = 0;
+  }, []);
+  useEffect(releaseFrame, [releaseFrame, seekNonce]);
+  const mseCtor = file?.segment.status === 'recording' ? availableMse : null;
+
+  useEffect(
+    () => () => {
+      dispose.current?.();
+      dispose.current = null;
+    },
+    [id, mseCtor],
+  );
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !mseCtor) return;
+    const target = seekSecRef.current;
+    if (dispose.current && isBuffered(el.buffered, target)) {
+      el.currentTime = target;
+      return;
+    }
+    // Don't issue a new range request for every pixel of a timeline drag.
+    if (scrubbing) return;
+    dispose.current?.();
+    dispose.current = startGrowingPlayback(el, {
+      mseCtor,
+      id,
+      startSec: target,
+      getUrl: () => buildRecordingStreamUrl(id, latest.current.streamToken),
+      onProgress: (rec) => latest.current.playback.onRecordingProgress(rec),
+      onComplete: () => latest.current.playback.onRefresh(),
+      onFallback: () => setNativeId(id),
+    });
+  }, [id, mseCtor, seekNonce, scrubbing]);
+
+  // The decoder can drain before the catalog refresh that lists the next
+  // file. Keep the last frame until we know whether to reopen or advance.
+  useEffect(() => {
+    if (waitingAt?.id !== segment.id) return;
+    if (!mseCtor && grew && segment.duration_ms > waitingAt.ms) {
+      if (videoRef.current) holdFrame(videoRef.current, heldFrame.current);
+      setWaitingAt(null);
+      setReloadSize(segment.size_bytes);
+    } else if (segment.status !== 'recording') {
+      setWaitingAt(null);
+      onSegmentEnded(segment);
+    }
+  }, [waitingAt, grew, segment, onSegmentEnded, mseCtor]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -187,7 +256,8 @@ function RecordingVideo({
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !file) return;
+    if (!el || !file || mseCtor) return;
+    setWaitingAt(null);
     const { segment } = latest.current;
     if (
       file.segment.status === 'recording' &&
@@ -198,19 +268,19 @@ function RecordingVideo({
       return;
     }
     el.currentTime = seekSecRef.current;
-  }, [seekNonce, file]);
+  }, [seekNonce, file, mseCtor]);
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !src) return;
     if (shouldPlay) {
-      el.play()?.catch((err: Error) => {
+      playVideo(el).catch((err: Error) => {
         if (err.name !== 'AbortError' && el === videoRef.current) onFailure(id);
       });
     } else {
       el.pause();
     }
-  }, [shouldPlay, src, id, onFailure]);
+  }, [shouldPlay, src, id, onFailure, mseCtor, seekNonce]);
 
   // A slow peer can fall behind while it buffers. Never re-seek the clock
   // source on its own timeupdate, or turn normal event jitter into seeks.
@@ -228,7 +298,10 @@ function RecordingVideo({
       cameraName={cameraName}
       hasAudio={Boolean(segment.audio_codec)}
       muted={muted}
-      onToggleMute={onToggleMute}
+      onToggleMute={() => {
+        setAutoplayMuted(false);
+        playback.onAudioChange(muted ? segment.camera_id : null);
+      }}
       isPlaying={isPlaying}
       onTogglePlaying={playback.onTogglePlaying}
     >
@@ -239,12 +312,16 @@ function RecordingVideo({
         playsInline
         disableRemotePlayback
         muted={muted}
-        src={src}
+        onVolumeChange={({ currentTarget }) => {
+          if (currentTarget.muted && !muted) setAutoplayMuted(true);
+        }}
+        src={mseCtor ? undefined : src}
         onLoadedMetadata={({ currentTarget: el }) => {
           el.playbackRate = speed;
-          if (file) onDuration(file.segment, el.duration);
+          if (file && !mseCtor) onDuration(file.segment, el.duration);
           if (seekSecRef.current > 0) el.currentTime = seekSecRef.current;
         }}
+        onLoadedData={releaseFrame}
         onTimeUpdate={(event) => onTimeUpdate(segment, event.currentTarget)}
         onWaiting={() => playback.onBuffering(segment, true)}
         onPlaying={() => {
@@ -252,17 +329,33 @@ function RecordingVideo({
           playback.onBuffering(segment, false);
         }}
         onEnded={({ currentTarget: el }) => {
-          // Byte ranges for an in-progress recording end at the size at open.
-          // Reopen only this tile when playback reaches that boundary.
-          if (grew && el.duration * 1000 < segment.duration_ms) {
-            setReloadSize(segment.size_bytes);
+          if (mseCtor && playback.autoAdvance) holdFrame(el, heldFrame.current);
+          if (
+            segment.status === 'recording' ||
+            (!mseCtor && grew && el.duration * 1000 < segment.duration_ms)
+          ) {
+            playback.onBuffering(segment, true);
+            setWaitingAt({ id, ms: el.duration * 1000 });
+            if (!mseCtor && !grew) playback.onRefresh();
             return;
           }
-          if (segment.status === 'recording' && playback.autoAdvance) playback.onRefresh();
           onSegmentEnded(segment);
         }}
-        onError={() => onFailure(id)}
+        onError={() => (mseCtor ? setNativeId(id) : onFailure(id))}
         sx={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+      />
+      <canvas
+        ref={heldFrame}
+        aria-hidden
+        hidden
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'contain',
+          pointerEvents: 'none',
+        }}
       />
     </RecordingVideoControls>
   );
@@ -284,7 +377,6 @@ export function RecordingSyncPlayer(playback: RecordingSyncPlayerProps) {
     onRetry,
   } = playback;
   const { t } = useI18n();
-  const [audibleCamera, setAudibleCamera] = useState<string | null>(null);
   const multiMode = slots.length > 1;
   const playLabel = t(isPlaying ? 'recordings.pausePlayback' : 'recordings.resumePlayback');
 
@@ -324,7 +416,7 @@ export function RecordingSyncPlayer(playback: RecordingSyncPlayerProps) {
                 width: '100%',
                 maxHeight: multiMode ? { xs: 220, md: 320 } : { xs: 280, sm: 400, md: 520 },
                 aspectRatio: '16 / 9',
-                bgcolor: '#050b0a',
+                bgcolor: '#070a0f',
                 borderRadius: 1.5,
                 overflow: 'hidden',
                 border: 1,
@@ -336,10 +428,6 @@ export function RecordingSyncPlayer(playback: RecordingSyncPlayerProps) {
                   segment={slot.segment}
                   cameraName={slot.cameraName}
                   seekSec={slot.seekSec}
-                  muted={audibleCamera !== slot.cameraId}
-                  onToggleMute={() =>
-                    setAudibleCamera((prev) => (prev === slot.cameraId ? null : slot.cameraId))
-                  }
                   isDriver={driver === slot}
                   playback={playback}
                 />
@@ -388,7 +476,7 @@ export function RecordingSyncPlayer(playback: RecordingSyncPlayerProps) {
               {isPlaying ? <PauseIcon /> : <PlayArrowIcon />}
             </IconButton>
           </Tooltip>
-          <MonoBadge value={formatClock(playheadMs)} tone="primary" />
+          <MonoBadge value={formatClock(playheadMs)} />
         </Stack>
         <ToggleButtonGroup
           size="small"

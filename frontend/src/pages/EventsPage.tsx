@@ -85,7 +85,7 @@ function DetectionChips({ detections }: { detections?: EventDetection[] }) {
         <Chip
           key={`${det.label}-${idx}`}
           size="small"
-          color="secondary"
+          color="info"
           variant="outlined"
           icon={<AutoAwesomeOutlinedIcon sx={{ fontSize: 14 }} />}
           label={formatDetectionLabel(det)}
@@ -129,30 +129,24 @@ function EventSnapshotModal({
       {active && (
         <>
           <DialogTitle
-            sx={
-              fullScreen
-                ? {
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 1,
-                    pr: 1.5,
-                    pt: 'calc(16px + env(safe-area-inset-top, 0px))',
-                  }
-                : undefined
-            }
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1.5,
+              pr: 2,
+              ...(fullScreen ? { pt: 'calc(16px + env(safe-area-inset-top, 0px))' } : {}),
+            }}
           >
             <span>{t('events.snapshotModalTitle', { camera: active.cameraName })}</span>
-            {fullScreen && (
-              <IconButton
-                size="small"
-                aria-label={t('common.close')}
-                onClick={onClose}
-                sx={{ width: 44, height: 44 }}
-              >
-                <CloseIcon fontSize="small" />
-              </IconButton>
-            )}
+            <IconButton
+              size="small"
+              aria-label={t('common.close')}
+              onClick={onClose}
+              sx={fullScreen ? { width: 44, height: 44 } : { color: 'text.secondary' }}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
           </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={1.5}>
@@ -165,7 +159,7 @@ function EventSnapshotModal({
                   maxHeight: fullScreen ? '62dvh' : 540,
                   objectFit: 'contain',
                   borderRadius: 1,
-                  bgcolor: '#050b0a',
+                  bgcolor: '#070a0f',
                   touchAction: 'pinch-zoom',
                 }}
               />
@@ -206,11 +200,12 @@ function EventSnapshotModal({
               component="a"
               href={snapshotHref}
               download={`event-${active.event.id}.jpg`}
+              variant="outlined"
+              size="small"
               startIcon={<DownloadIcon fontSize="small" />}
             >
               {t('events.downloadSnapshot')}
             </Button>
-            {!fullScreen && <Button onClick={onClose}>{t('common.close')}</Button>}
           </DialogActions>
         </>
       )}
@@ -407,7 +402,7 @@ export function EventsPage() {
                           width: '100%',
                           height: '100%',
                           objectFit: 'cover',
-                          bgcolor: '#050b0a',
+                          bgcolor: '#070a0f',
                           display: 'block',
                         }}
                       />
@@ -508,19 +503,19 @@ export function EventsPage() {
               <>
                 <Button
                   variant="outlined"
+                  startIcon={<BoltOutlinedIcon />}
+                  onClick={openTriggerDialog}
+                >
+                  {t('events.triggerTestButton')}
+                </Button>
+                <Button
+                  variant="contained"
                   startIcon={<AddAPhotoOutlinedIcon />}
                   loading={capturing}
                   loadingPosition="start"
                   onClick={() => void handleManualCapture()}
                 >
                   {t('events.captureSnapshotButton')}
-                </Button>
-                <Button
-                  variant="contained"
-                  startIcon={<BoltOutlinedIcon />}
-                  onClick={openTriggerDialog}
-                >
-                  {t('events.triggerTestButton')}
                 </Button>
               </>
             )}
@@ -534,83 +529,102 @@ export function EventsPage() {
         </Alert>
       )}
 
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: {
-            xs: 'repeat(2, minmax(0, 1fr))',
-            md: '200px 160px 200px auto',
-          },
-          gap: 1.5,
-          alignItems: 'center',
-          mb: 2.5,
-        }}
-      >
-        <FormControl size="small" fullWidth>
-          <InputLabel id="events-camera-filter">{t('events.filterCamera')}</InputLabel>
-          <Select
-            labelId="events-camera-filter"
-            label={t('events.filterCamera')}
-            value={cameraFilter}
-            onChange={(e) => setCameraFilter(e.target.value)}
+      <Card sx={{ mb: 2.5 }}>
+        <CardContent sx={{ py: 1.75, '&:last-child': { pb: 1.75 } }}>
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: {
+                xs: 'repeat(2, minmax(0, 1fr))',
+                md: '200px 160px 200px auto auto',
+              },
+              gap: 1.5,
+              alignItems: 'center',
+            }}
           >
-            <MenuItem value="">{t('common.all')}</MenuItem>
-            {cameras.map((cam) => (
-              <MenuItem key={cam.id} value={cam.id}>
-                {cam.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+            <FormControl size="small" fullWidth>
+              <InputLabel id="events-camera-filter">{t('events.filterCamera')}</InputLabel>
+              <Select
+                labelId="events-camera-filter"
+                label={t('events.filterCamera')}
+                value={cameraFilter}
+                onChange={(e) => setCameraFilter(e.target.value)}
+              >
+                <MenuItem value="">{t('common.all')}</MenuItem>
+                {cameras.map((cam) => (
+                  <MenuItem key={cam.id} value={cam.id}>
+                    {cam.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
 
-        <FormControl size="small" fullWidth>
-          <InputLabel id="events-type-filter">{t('events.filterType')}</InputLabel>
-          <Select
-            labelId="events-type-filter"
-            label={t('events.filterType')}
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-          >
-            <MenuItem value="">{t('common.all')}</MenuItem>
-            {EVENT_TYPES.map((et) => (
-              <MenuItem key={et} value={et}>
-                {formatEventType(t, et)}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+            <FormControl size="small" fullWidth>
+              <InputLabel id="events-type-filter">{t('events.filterType')}</InputLabel>
+              <Select
+                labelId="events-type-filter"
+                label={t('events.filterType')}
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+              >
+                <MenuItem value="">{t('common.all')}</MenuItem>
+                {EVENT_TYPES.map((et) => (
+                  <MenuItem key={et} value={et}>
+                    {formatEventType(t, et)}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
 
-        <Autocomplete
-          freeSolo
-          size="small"
-          options={[...AI_QUICK_LABELS]}
-          value={labelFilter}
-          inputValue={labelFilter}
-          onChange={(_, next) => setLabelFilter(next ?? '')}
-          onInputChange={(_, next) => setLabelFilter(next)}
-          sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              fullWidth
-              label={t('events.filterLabel')}
-              placeholder={t('events.filterLabelPlaceholder')}
-            />
-          )}
-        />
-
-        <FormControlLabel
-          control={
-            <Switch
+            <Autocomplete
+              freeSolo
               size="small"
-              checked={hasSnapshotOnly}
-              onChange={(_, checked) => setHasSnapshotOnly(checked)}
+              options={[...AI_QUICK_LABELS]}
+              value={labelFilter}
+              inputValue={labelFilter}
+              onChange={(_, next) => setLabelFilter(next ?? '')}
+              onInputChange={(_, next) => setLabelFilter(next)}
+              sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  fullWidth
+                  label={t('events.filterLabel')}
+                  placeholder={t('events.filterLabelPlaceholder')}
+                />
+              )}
             />
-          }
-          label={<Typography variant="body2">{t('events.withSnapshotOnly')}</Typography>}
-          sx={{ mr: 0, gridColumn: { xs: '1 / -1', md: 'auto' } }}
-        />
-      </Box>
+
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={hasSnapshotOnly}
+                  onChange={(_, checked) => setHasSnapshotOnly(checked)}
+                />
+              }
+              label={<Typography variant="body2">{t('events.withSnapshotOnly')}</Typography>}
+              sx={{ mr: 0, gridColumn: { xs: '1 / -1', md: 'auto' } }}
+            />
+
+            {(cameraFilter || typeFilter || labelFilter.trim() || hasSnapshotOnly) && (
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => {
+                  setCameraFilter('');
+                  setTypeFilter('');
+                  setLabelFilter('');
+                  setHasSnapshotOnly(false);
+                }}
+                sx={{ justifySelf: { md: 'end' } }}
+              >
+                {t('events.clearFilters')}
+              </Button>
+            )}
+          </Box>
+        </CardContent>
+      </Card>
 
       {renderEventsContent()}
 

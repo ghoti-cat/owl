@@ -7,13 +7,13 @@ import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import Divider from '@mui/material/Divider';
 import Drawer from '@mui/material/Drawer';
-import FormControlLabel from '@mui/material/FormControlLabel';
 import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import BookmarkAddOutlinedIcon from '@mui/icons-material/BookmarkAddOutlined';
 import CloseIcon from '@mui/icons-material/Close';
@@ -25,7 +25,7 @@ import type { Camera, CameraPreset, NightVisionMode } from '../api/types';
 import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import { errorMessage } from '../utils/format';
-import { hasCameraControlCapabilities } from '../utils/labels';
+import { formatCameraProtocol, hasCameraControlCapabilities } from '../utils/labels';
 import { renderWithCode } from '../utils/renderWithCode';
 import { useConfirmAction } from '../utils/usePollingQuery';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -89,12 +89,21 @@ function NoCapabilitiesPanel({
       >
         {probing ? t('control.probingCapabilities') : t('control.probeCapabilities')}
       </Button>
+      {isAdmin && onEditCamera && (
+        <Button
+          variant="outlined"
+          startIcon={<SettingsOutlinedIcon />}
+          onClick={() => onEditCamera(camera)}
+          sx={{ minHeight: 40 }}
+        >
+          {t('control.editCameraSettings')}
+        </Button>
+      )}
     </Stack>
   );
 }
 
 interface PresetsSectionProps {
-  camera: Camera;
   presets: CameraPreset[];
   presetName: string;
   controlsDisabled: boolean;
@@ -114,16 +123,14 @@ function PresetsSection({
   const { t } = useI18n();
 
   return (
-    <Box>
-      <Typography variant="subtitle2" sx={{ mb: 1 }}>
-        {t('control.presetsTitle')}
-      </Typography>
+    <Stack spacing={1.25} sx={{ p: 1.75, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+      <Typography variant="subtitle2">{t('control.presetsTitle')}</Typography>
       {presets.length === 0 ? (
         <Typography variant="caption" color="text.secondary" display="block">
           {t('control.presetsEmpty')}
         </Typography>
       ) : (
-        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
+        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
           {presets.map((preset) => (
             <Chip
               key={preset.id}
@@ -136,7 +143,7 @@ function PresetsSection({
           ))}
         </Stack>
       )}
-      <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+      <Stack direction="row" spacing={1}>
         <TextField
           size="small"
           label={t('control.presetNameLabel')}
@@ -155,6 +162,49 @@ function PresetsSection({
           {t('control.presetSave')}
         </Button>
       </Stack>
+    </Stack>
+  );
+}
+
+function ControlSwitchRow({
+  label,
+  description,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <Box
+      component="label"
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 2,
+        py: 0.5,
+        cursor: disabled ? 'default' : 'pointer',
+      }}
+    >
+      <Box sx={{ minWidth: 0 }}>
+        <Typography variant="body2" fontWeight={600}>
+          {label}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" display="block">
+          {description}
+        </Typography>
+      </Box>
+      <Switch
+        checked={checked}
+        disabled={disabled}
+        onChange={(_, next) => onChange(next)}
+        slotProps={{ input: { 'aria-label': label } }}
+      />
     </Box>
   );
 }
@@ -184,68 +234,62 @@ function DeviceControlsSection({
 }: DeviceControlsSectionProps) {
   const { t } = useI18n();
   const caps = camera.capabilities;
+  const hasCardControls = Boolean(caps.privacy_mode || caps.led_control || caps.night_vision);
 
   return (
-    <Stack spacing={1.5}>
-      <Typography variant="subtitle2">{t('control.deviceTitle')}</Typography>
+    <Stack spacing={1.75}>
+      {hasCardControls && (
+        <Stack
+          spacing={1.5}
+          divider={<Divider flexItem sx={{ opacity: 0.6 }} />}
+          sx={{ p: 1.75, border: 1, borderColor: 'divider', borderRadius: 2 }}
+        >
+          <Typography variant="subtitle2">{t('control.deviceTitle')}</Typography>
 
-      {caps.privacy_mode && (
-        <Box>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={privacy}
+          {caps.privacy_mode && (
+            <ControlSwitchRow
+              label={t('control.privacyMode')}
+              description={t('control.privacyHelp')}
+              checked={privacy}
+              disabled={controlsDisabled}
+              onChange={onTogglePrivacy}
+            />
+          )}
+
+          {caps.led_control && (
+            <ControlSwitchRow
+              label={t('control.statusLed')}
+              description={t('control.statusLedHelp')}
+              checked={ledEnabled}
+              disabled={controlsDisabled}
+              onChange={onToggleLed}
+            />
+          )}
+
+          {caps.night_vision && (
+            <Box>
+              <Typography variant="body2" fontWeight={600} sx={{ mb: 1 }}>
+                {t('control.nightVision')}
+              </Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                fullWidth
+                color="primary"
+                aria-label={t('control.nightVision')}
+                value={nightVision}
                 disabled={controlsDisabled}
-                onChange={(_, checked) => onTogglePrivacy(checked)}
-              />
-            }
-            label={t('control.privacyMode')}
-          />
-          <Typography variant="caption" color="text.secondary" display="block">
-            {t('control.privacyHelp')}
-          </Typography>
-        </Box>
-      )}
-
-      {caps.led_control && (
-        <Box>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={ledEnabled}
-                disabled={controlsDisabled}
-                onChange={(_, checked) => onToggleLed(checked)}
-              />
-            }
-            label={t('control.statusLed')}
-          />
-          <Typography variant="caption" color="text.secondary" display="block">
-            {t('control.statusLedHelp')}
-          </Typography>
-        </Box>
-      )}
-
-      {caps.night_vision && (
-        <Box>
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>
-            {t('control.nightVision')}
-          </Typography>
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            fullWidth
-            aria-label={t('control.nightVision')}
-            value={nightVision}
-            disabled={controlsDisabled}
-            onChange={(_, next: NightVisionMode | null) => {
-              if (next) onChangeNightVision(next);
-            }}
-          >
-            <ToggleButton value="auto">{t('control.nightVision.auto')}</ToggleButton>
-            <ToggleButton value="on">{t('control.nightVision.on')}</ToggleButton>
-            <ToggleButton value="off">{t('control.nightVision.off')}</ToggleButton>
-          </ToggleButtonGroup>
-        </Box>
+                onChange={(_, next: NightVisionMode | null) => {
+                  if (next) onChangeNightVision(next);
+                }}
+              >
+                <ToggleButton value="auto">{t('control.nightVision.auto')}</ToggleButton>
+                <ToggleButton value="on">{t('control.nightVision.on')}</ToggleButton>
+                <ToggleButton value="off">{t('control.nightVision.off')}</ToggleButton>
+              </ToggleButtonGroup>
+            </Box>
+          )}
+        </Stack>
       )}
 
       {caps.reboot && (
@@ -255,7 +299,7 @@ function DeviceControlsSection({
           startIcon={<RestartAltIcon />}
           disabled={controlsDisabled}
           onClick={onRequestReboot}
-          sx={{ minHeight: 44 }}
+          sx={{ minHeight: 42 }}
         >
           {t('control.reboot')}
         </Button>
@@ -296,7 +340,6 @@ export function CameraControlDrawer({
     }
   }, []);
 
-  // Reset form state and fetch presets only when switching to a different camera.
   useEffect(() => {
     if (!cameraId) return;
     setPresetName('');
@@ -309,7 +352,6 @@ export function CameraControlDrawer({
     }
   }, [cameraId, hasPresets, loadPresets]);
 
-  // Keep privacy toggle aligned with polled runtime state when idle.
   useEffect(() => {
     if (!busy && cameraId) {
       setPrivacy(runtimePrivacy);
@@ -335,7 +377,6 @@ export function CameraControlDrawer({
     [notify, onChanged],
   );
 
-  // Send continuous PTZ commands without toggling busy so press-and-hold stays active until release.
   const sendPtz = useCallback(
     (payload: { action: 'move' | 'stop'; pan?: number; tilt?: number; zoom?: number }) => {
       if (!cameraId) return;
@@ -394,6 +435,12 @@ export function CameraControlDrawer({
   const controlsDisabled = busy || rebootAction.busy || !isAdmin;
   const anchor = isMobile ? 'bottom' : 'right';
 
+  const headerSubtitle = camera
+    ? [formatCameraProtocol(t, camera.protocol), camera.device_info?.model, camera.host]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+
   return (
     <>
       <Drawer
@@ -406,12 +453,12 @@ export function CameraControlDrawer({
         PaperProps={{
           sx: isMobile
             ? {
-                maxHeight: '58dvh',
+                maxHeight: '62dvh',
                 borderTopLeftRadius: 16,
                 borderTopRightRadius: 16,
                 pb: 'env(safe-area-inset-bottom, 0px)',
               }
-            : { width: { xs: '100%', sm: 372 } },
+            : { width: { xs: '100%', sm: 384 } },
         }}
       >
         {camera && (
@@ -445,20 +492,43 @@ export function CameraControlDrawer({
                 borderColor: 'divider',
               }}
             >
-              <Typography variant="subtitle1" noWrap sx={{ pr: 1 }}>
-                {t('control.title', { name: camera.name })}
-              </Typography>
-              <IconButton
-                size="small"
-                onClick={onClose}
-                aria-label={t('common.close')}
-                sx={isMobile ? { minWidth: 44, minHeight: 44 } : undefined}
-              >
-                <CloseIcon fontSize="small" />
-              </IconButton>
+              <Box sx={{ minWidth: 0, pr: 1 }}>
+                <Typography variant="subtitle1" noWrap>
+                  {t('control.title', { name: camera.name })}
+                </Typography>
+                {headerSubtitle && (
+                  <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                    {headerSubtitle}
+                  </Typography>
+                )}
+              </Box>
+              <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
+                {isAdmin && camera.protocol !== 'rtsp' && hasAnyCap && (
+                  <Tooltip title={t('control.refreshCapabilities')}>
+                    <span>
+                      <IconButton
+                        size="small"
+                        aria-label={t('control.refreshCapabilities')}
+                        disabled={controlsDisabled || probing}
+                        onClick={() => void handleProbeCapabilities()}
+                      >
+                        <RadarIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                )}
+                <IconButton
+                  size="small"
+                  onClick={onClose}
+                  aria-label={t('common.close')}
+                  sx={isMobile ? { minWidth: 44, minHeight: 44 } : undefined}
+                >
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </Stack>
             </Stack>
 
-            <Stack spacing={2.5} sx={{ p: 2.5, overflowY: 'auto', flex: 1 }}>
+            <Stack spacing={2} sx={{ p: 2.5, overflowY: 'auto', flex: 1 }}>
               {!isAdmin && <Alert severity="info">{t('control.viewerOnly')}</Alert>}
               {!hasAnyCap && (
                 <NoCapabilitiesPanel
@@ -472,7 +542,7 @@ export function CameraControlDrawer({
               )}
 
               {caps?.ptz && (
-                <Box>
+                <Box sx={{ p: 1.75, border: 1, borderColor: 'divider', borderRadius: 2 }}>
                   <Typography variant="subtitle2" sx={{ mb: 1.25 }}>
                     {t('control.ptzTitle')}
                   </Typography>
@@ -494,80 +564,73 @@ export function CameraControlDrawer({
               )}
 
               {caps?.presets && (
-                <>
-                  {caps.ptz && <Divider />}
-                  <PresetsSection
-                    camera={camera}
-                    presets={presets}
-                    presetName={presetName}
-                    controlsDisabled={controlsDisabled}
-                    onPresetNameChange={setPresetName}
-                    onGotoPreset={(presetId) =>
-                      void runAction(
-                        () =>
-                          api.cameraPresetAction(camera.id, {
-                            action: 'goto',
-                            preset_id: presetId,
-                          }),
-                        t('control.actionSent'),
-                      )
-                    }
-                    onSavePreset={(targetName) =>
-                      void runAction(
-                        async () => {
-                          await api.cameraPresetAction(camera.id, {
-                            action: 'set',
-                            name: targetName,
-                          });
-                          setPresetName('');
-                          await loadPresets(camera.id);
-                        },
-                        t('control.presetSaved', { name: targetName }),
-                      )
-                    }
-                  />
-                </>
+                <PresetsSection
+                  presets={presets}
+                  presetName={presetName}
+                  controlsDisabled={controlsDisabled}
+                  onPresetNameChange={setPresetName}
+                  onGotoPreset={(presetId) =>
+                    void runAction(
+                      () =>
+                        api.cameraPresetAction(camera.id, {
+                          action: 'goto',
+                          preset_id: presetId,
+                        }),
+                      t('control.actionSent'),
+                    )
+                  }
+                  onSavePreset={(targetName) =>
+                    void runAction(
+                      async () => {
+                        await api.cameraPresetAction(camera.id, {
+                          action: 'set',
+                          name: targetName,
+                        });
+                        setPresetName('');
+                        await loadPresets(camera.id);
+                      },
+                      t('control.presetSaved', { name: targetName }),
+                    )
+                  }
+                />
               )}
 
               {hasDeviceControls && (
-                <>
-                  {(caps?.ptz || caps?.presets) && <Divider />}
-                  <DeviceControlsSection
-                    camera={camera}
-                    privacy={privacy}
-                    ledEnabled={ledEnabled}
-                    nightVision={nightVision}
-                    controlsDisabled={controlsDisabled}
-                    onTogglePrivacy={(checked) => {
-                      const prev = privacy;
-                      setPrivacy(checked);
-                      void runAction(
-                        () => api.setCameraPrivacy(camera.id, checked),
-                        t('control.actionSent'),
-                        () => setPrivacy(prev),
-                      );
-                    }}
-                    onToggleLed={(checked) => {
-                      const prev = ledEnabled;
-                      setLedEnabled(checked);
-                      void runAction(
-                        () => api.setCameraLed(camera.id, checked),
-                        t('control.actionSent'),
-                        () => setLedEnabled(prev),
-                      );
-                    }}
-                    onChangeNightVision={(next) => {
-                      const prev = nightVision;
-                      setNightVision(next);
-                      void runAction(
-                        () => api.setCameraNightVision(camera.id, next),
-                        t('control.actionSent'),
-                        () => setNightVision(prev),
-                      );
-                    }}
-                    onRequestReboot={() => rebootAction.request(camera)}
-                  />
-                </>
+                <DeviceControlsSection
+                  camera={camera}
+                  privacy={privacy}
+                  ledEnabled={ledEnabled}
+                  nightVision={nightVision}
+                  controlsDisabled={controlsDisabled}
+                  onTogglePrivacy={(checked) => {
+                    const prev = privacy;
+                    setPrivacy(checked);
+                    void runAction(
+                      () => api.setCameraPrivacy(camera.id, checked),
+                      t('control.actionSent'),
+                      () => setPrivacy(prev),
+                    );
+                  }}
+                  onToggleLed={(checked) => {
+                    const prev = ledEnabled;
+                    setLedEnabled(checked);
+                    void runAction(
+                      () => api.setCameraLed(camera.id, checked),
+                      t('control.actionSent'),
+                      () => setLedEnabled(prev),
+                    );
+                  }}
+                  onChangeNightVision={(next) => {
+                    const prev = nightVision;
+                    setNightVision(next);
+                    void runAction(
+                      () => api.setCameraNightVision(camera.id, next),
+                      t('control.actionSent'),
+                      () => setNightVision(prev),
+                    );
+                  }}
+                  onRequestReboot={() => rebootAction.request(camera)}
+                />
               )}
             </Stack>
           </Box>

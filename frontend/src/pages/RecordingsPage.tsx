@@ -53,6 +53,7 @@ import {
 } from '../utils/format';
 import { findCameraName } from '../utils/labels';
 import { useConfirmAction, useQuery } from '../utils/usePollingQuery';
+import { stringIds, useViewPreferences } from '../utils/useViewPreferences';
 import {
   RecordingCameraSelector,
   type RecordingSyncMode,
@@ -235,7 +236,7 @@ function RecordingSegmentTable({
                   <Chip
                     size="small"
                     variant="outlined"
-                    color={seg.trigger === 'event' ? 'secondary' : 'primary'}
+                    color={seg.trigger === 'event' ? 'info' : 'primary'}
                     label={t(`recordings.trigger.${seg.trigger}`)}
                   />
                 </TableCell>
@@ -350,7 +351,7 @@ function RecordingSegmentCards({
                     <Chip
                       size="small"
                       variant="outlined"
-                      color={seg.trigger === 'event' ? 'secondary' : 'primary'}
+                      color={seg.trigger === 'event' ? 'info' : 'primary'}
                       label={t(`recordings.trigger.${seg.trigger}`)}
                     />
                     <Chip
@@ -481,7 +482,7 @@ function RecordingDateControls({
       direction="row"
       spacing={0.5}
       alignItems="center"
-      sx={{ width: { xs: '100%', sm: 'auto' } }}
+      sx={{ '@container (max-width: 480px)': { width: '100%' } }}
     >
       <Tooltip title={t('recordings.prevDay')}>
         <IconButton
@@ -537,27 +538,33 @@ function RecordingDateControls({
   );
 }
 
+function parseSelection(raw: Record<string, unknown>) {
+  const syncMode: RecordingSyncMode = raw.syncMode === 'multi' ? 'multi' : 'single';
+  const cameraIds = stringIds(raw.cameraIds).slice(0, syncMode === 'multi' ? MAX_SYNC_CAMERAS : 1);
+  return { syncMode, cameraIds };
+}
+
 export function RecordingsPage() {
+  const [searchParams] = useSearchParams();
+  return <RecordingsView key={searchParams.toString()} searchParams={searchParams} />;
+}
+
+function RecordingsView({ searchParams }: { searchParams: URLSearchParams }) {
   const { locale, t } = useI18n();
   const { isAdmin, streamToken } = useAuth();
   const notify = useNotify();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const [searchParams] = useSearchParams();
-
   const paramCameraId = searchParams.get('camera_id') ?? '';
   const paramDate = searchParams.get('date') ?? '';
   const paramRecordingId = searchParams.get('recording_id') ?? '';
   const paramAt = searchParams.get('at') ?? '';
 
-  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(
-    paramCameraId ? [paramCameraId] : [],
-  );
-  const [syncMode, setSyncMode] = useState<RecordingSyncMode>('single');
+  const [selection, setSelection] = useViewPreferences('recordings', parseSelection);
+  const [linkedCameraId, setLinkedCameraId] = useState(paramCameraId);
   const [dateStr, setDateStr] = useState(paramDate || localDateInputValue());
   const [recordingsByCam, setRecordingsByCam] = useState<Record<string, RecordingSegment[]>>({});
   const [eventsByCam, setEventsByCam] = useState<Record<string, CameraEvent[]>>({});
-  const [speed, setSpeed] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -565,13 +572,6 @@ export function RecordingsPage() {
   const pendingRecIdRef = useRef(paramRecordingId);
   const silentControllerRef = useRef<AbortController | null>(null);
   const sseTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (paramCameraId) setSelectedCameraIds([paramCameraId]);
-    if (paramDate) setDateStr(paramDate);
-    if (paramAt) pendingAtRef.current = paramAt;
-    if (paramRecordingId) pendingRecIdRef.current = paramRecordingId;
-  }, [paramCameraId, paramDate, paramRecordingId, paramAt]);
 
   const fetchCameras = useCallback((signal: AbortSignal) => api.listCameras(signal), []);
   const {
@@ -582,18 +582,17 @@ export function RecordingsPage() {
   } = useQuery(fetchCameras, ['cameras']);
   const cameras = useMemo(() => camerasData ?? [], [camerasData]);
 
-  useEffect(() => {
-    if (cameras[0]) {
-      setSelectedCameraIds((prev) => (prev.length > 0 ? prev : [cameras[0]!.id]));
-    }
-  }, [cameras]);
-
-  const effectiveSyncMode: RecordingSyncMode = selectedCameraIds.length > 1 ? 'multi' : syncMode;
+  // Event links override the saved layout for this visit only.
+  const hasLinkedCamera = cameras.some((camera) => camera.id === linkedCameraId);
+  const effectiveSyncMode = hasLinkedCamera ? 'single' : selection.syncMode;
+  const selectedCameraIds = useMemo(() => {
+    if (hasLinkedCamera) return [linkedCameraId];
+    const ids = selection.cameraIds.filter((id) => cameras.some((camera) => camera.id === id));
+    return ids.length || !cameras[0] ? ids : [cameras[0].id];
+  }, [cameras, hasLinkedCamera, linkedCameraId, selection.cameraIds]);
 
   const { from, to, startMs } = useMemo(() => dayRangeIso(dateStr), [dateStr]);
   const endMs = Date.parse(to);
-  const timeline = useTimelineView(startMs);
-  const { windowStartMs, windowEndMs } = timeline;
 
   const cameraNameOf = useCallback((camId: string) => findCameraName(cameras, camId), [cameras]);
 
@@ -618,6 +617,8 @@ export function RecordingsPage() {
     setScrubbing,
     player,
   } = useRecordingPlayback(sourceTracks, startMs, endMs);
+  const timeline = useTimelineView(startMs, playheadMs);
+  const { windowStartMs, windowEndMs } = timeline;
   const syncSlots = player.slots;
 
   const loadDay = useCallback(
@@ -744,33 +745,25 @@ export function RecordingsPage() {
     return ids;
   }, [syncSlots]);
 
-  const handleSyncModeChange = (nextMode: RecordingSyncMode) => {
-    setSyncMode(nextMode);
-    if (nextMode === 'single' && selectedCameraIds.length > 1) {
-      setSelectedCameraIds((prev) => (prev[0] ? [prev[0]] : prev));
-    }
-  };
-
-  const handleSelectSingleCamera = (cameraId: string) => {
-    setSelectedCameraIds([cameraId]);
+  const selectCameras = (syncMode: RecordingSyncMode, cameraIds: string[]) => {
+    setLinkedCameraId('');
+    setSelection({
+      syncMode,
+      cameraIds: syncMode === 'single' ? cameraIds.slice(0, 1) : cameraIds,
+    });
   };
 
   const handleToggleMultiCamera = (cameraId: string) => {
-    setSelectedCameraIds((prev) => {
-      if (prev.includes(cameraId)) {
-        return prev.length > 1 ? prev.filter((id) => id !== cameraId) : prev;
+    if (selectedCameraIds.includes(cameraId)) {
+      if (selectedCameraIds.length > 1) {
+        selectCameras(
+          'multi',
+          selectedCameraIds.filter((id) => id !== cameraId),
+        );
       }
-      if (prev.length >= MAX_SYNC_CAMERAS) return prev;
-      return [...prev, cameraId];
-    });
-  };
-
-  const handleAddToSync = (cameraId: string) => {
-    setSyncMode('multi');
-    setSelectedCameraIds((prev) => {
-      if (prev.includes(cameraId) || prev.length >= MAX_SYNC_CAMERAS) return prev;
-      return [...prev, cameraId];
-    });
+    } else if (selectedCameraIds.length < MAX_SYNC_CAMERAS) {
+      selectCameras('multi', [...selectedCameraIds, cameraId]);
+    }
   };
 
   const deleteAction = useConfirmAction<RecordingSegment>(
@@ -844,37 +837,26 @@ export function RecordingsPage() {
         </Card>
       ) : (
         <Stack spacing={isMobile ? 1.5 : 2}>
-          <Card>
-            <CardContent sx={compactCardSx}>
-              <RecordingCameraSelector
-                dateControls={
-                  <RecordingDateControls
-                    dateStr={dateStr}
-                    locale={locale}
-                    onSelectDate={selectDate}
-                  />
-                }
-                cameras={cameras}
-                selectedCameraIds={selectedCameraIds}
-                syncMode={effectiveSyncMode}
-                streamToken={streamToken}
-                maxSyncCameras={MAX_SYNC_CAMERAS}
-                onSyncModeChange={handleSyncModeChange}
-                onSelectSingle={handleSelectSingleCamera}
-                onToggleMulti={handleToggleMultiCamera}
-                onAddToSync={handleAddToSync}
-              />
-            </CardContent>
-          </Card>
+          <RecordingCameraSelector
+            dateControls={
+              <RecordingDateControls dateStr={dateStr} locale={locale} onSelectDate={selectDate} />
+            }
+            cameras={cameras}
+            selectedCameraIds={selectedCameraIds}
+            syncMode={effectiveSyncMode}
+            streamToken={streamToken}
+            maxSyncCameras={MAX_SYNC_CAMERAS}
+            onSyncModeChange={(mode) => selectCameras(mode, selectedCameraIds)}
+            onSelectSingle={(id) => selectCameras('single', [id])}
+            onToggleMulti={handleToggleMultiCamera}
+          />
 
           <Card data-testid="recordings-player-card">
             <CardContent sx={compactCardSx}>
               {playheadMs !== null ? (
                 <RecordingSyncPlayer
                   {...player}
-                  speed={speed}
                   streamToken={streamToken}
-                  onSpeedChange={setSpeed}
                   onRefresh={triggerSilentRefresh}
                 />
               ) : (

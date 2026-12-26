@@ -6,10 +6,8 @@ import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
 import Pagination from '@mui/material/Pagination';
 import Stack from '@mui/material/Stack';
-import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
@@ -17,9 +15,11 @@ import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import GridViewIcon from '@mui/icons-material/GridView';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import { api } from '../api/client';
 import type { Camera } from '../api/types';
 import { useAuth } from '../auth/context';
+import { CameraSelector } from '../components/CameraSelector';
 import { CameraControlDrawer } from '../components/CameraControlDrawer';
 import { EmptyState, LoadingSpinner } from '../components/common/AsyncTableContainer';
 import { useNotify } from '../components/common/notificationContext';
@@ -28,8 +28,10 @@ import { PageHeader } from '../components/PageHeader';
 import { useI18n } from '../i18n/context';
 import { MONO_FONT_FAMILY } from '../theme/palette';
 import { errorMessage, formatClock } from '../utils/format';
+import { useCameraFilter } from '../utils/useCameraFilter';
 import { usePollingQuery } from '../utils/usePollingQuery';
 import { useScreenWakeLock } from '../utils/useScreenWakeLock';
+import { stringIds, useViewPreferences } from '../utils/useViewPreferences';
 
 type GridLayout = 'auto' | '1' | '2' | '4' | '8' | '9' | '16';
 
@@ -45,6 +47,35 @@ const LAYOUT_CAPACITIES: Record<GridLayout, number | null> = {
 
 const FULLSCREEN_HUD_LAYOUTS: readonly GridLayout[] = ['1', '4', '8', '9', '16'];
 const HUD_IDLE_HIDE_MS = 3000;
+
+interface LivePreferences {
+  layout: GridLayout;
+  page: number;
+  primaryCameraId: string | null;
+  soloCameraId: string | null;
+  // null follows all current and future cameras. An empty list turns off the wall.
+  cameraIds: string[] | null;
+}
+
+function parseLivePreferences(raw: Record<string, unknown>): LivePreferences {
+  return {
+    layout:
+      typeof raw.layout === 'string' && Object.hasOwn(LAYOUT_CAPACITIES, raw.layout)
+        ? (raw.layout as GridLayout)
+        : 'auto',
+    page:
+      typeof raw.page === 'number' && Number.isSafeInteger(raw.page) && raw.page >= 0
+        ? raw.page
+        : 0,
+    primaryCameraId: typeof raw.primaryCameraId === 'string' ? raw.primaryCameraId : null,
+    soloCameraId: typeof raw.soloCameraId === 'string' ? raw.soloCameraId : null,
+    cameraIds: Array.isArray(raw.cameraIds) ? stringIds(raw.cameraIds) : null,
+  };
+}
+
+function pageCount(capacity: number | null, count: number): number {
+  return capacity ? Math.max(1, Math.ceil(count / capacity)) : 1;
+}
 
 function gridColumnsForLayout(layout: GridLayout, count: number): Record<string, string> {
   if (layout === '1') return { xs: '1fr' };
@@ -183,10 +214,10 @@ function WallFullscreenHud({
         px: 1.25,
         py: 0.5,
         borderRadius: 99,
-        bgcolor: 'rgba(5, 12, 11, 0.86)',
+        bgcolor: 'rgba(10, 14, 20, 0.88)',
         backdropFilter: 'blur(10px)',
-        border: '1px solid rgba(94, 234, 212, 0.28)',
-        color: '#e6f7f4',
+        border: '1px solid rgba(148, 163, 184, 0.26)',
+        color: '#f1f5f9',
         opacity: visible ? 1 : 0,
         pointerEvents: visible ? 'auto' : 'none',
         transition: 'opacity 220ms ease',
@@ -203,12 +234,12 @@ function WallFullscreenHud({
         sx={{
           '& .MuiToggleButton-root': {
             color: '#cbd5e1',
-            borderColor: 'rgba(94, 234, 212, 0.28)',
+            borderColor: 'rgba(148, 163, 184, 0.24)',
             py: 0.25,
             px: 1,
             minHeight: 30,
             '&.Mui-selected': {
-              bgcolor: 'rgba(0, 184, 148, 0.3)',
+              bgcolor: 'rgba(38, 208, 174, 0.22)',
               color: '#5eead4',
             },
           },
@@ -228,8 +259,8 @@ function WallFullscreenHud({
           startIcon={<GridViewIcon fontSize="small" />}
           onClick={onExitSolo}
           sx={{
-            color: '#5eead4',
-            borderColor: 'rgba(94, 234, 212, 0.45)',
+            color: '#f1f5f9',
+            borderColor: 'rgba(148, 163, 184, 0.34)',
             minHeight: 30,
           }}
         >
@@ -245,8 +276,8 @@ function WallFullscreenHud({
           page={safePage + 1}
           onChange={(_, p) => onPageChange(p - 1)}
           sx={{
-            '& .MuiPaginationItem-root': { color: '#e6f7f4' },
-            '& .Mui-selected': { bgcolor: 'rgba(0, 184, 148, 0.35) !important' },
+            '& .MuiPaginationItem-root': { color: '#f1f5f9' },
+            '& .Mui-selected': { bgcolor: 'rgba(38, 208, 174, 0.32) !important' },
           }}
         />
       )}
@@ -278,109 +309,83 @@ function WallFullscreenHud({
 }
 
 interface LiveWallToolbarProps {
-  filter: string;
   layout: GridLayout;
   totalPages: number;
   safePage: number;
   isSolo: boolean;
-  onFilterChange: (next: string) => void;
   onLayoutChange: (next: GridLayout) => void;
   onPageChange: (nextPage: number) => void;
   onExitSolo: () => void;
-  onEnterWallFullscreen: () => void;
 }
 
 function LiveWallToolbar({
-  filter,
   layout,
   totalPages,
   safePage,
   isSolo,
-  onFilterChange,
   onLayoutChange,
   onPageChange,
   onExitSolo,
-  onEnterWallFullscreen,
 }: LiveWallToolbarProps) {
   const { t } = useI18n();
 
   return (
-    <Stack
-      direction={{ xs: 'column', sm: 'row' }}
-      spacing={1.25}
-      justifyContent="space-between"
-      alignItems={{ xs: 'stretch', sm: 'center' }}
-      flexWrap="wrap"
-      useFlexGap
-    >
-      <TextField
-        size="small"
-        placeholder={t('live.filterPlaceholder')}
-        slotProps={{ htmlInput: { 'aria-label': t('live.filterAria') } }}
-        value={filter}
-        onChange={(e) => onFilterChange(e.target.value)}
-        sx={{ minWidth: { sm: 220 } }}
-      />
-
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        justifyContent="flex-end"
-        flexWrap="wrap"
-        useFlexGap
-      >
-        {isSolo && (
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<GridViewIcon fontSize="small" />}
-            onClick={onExitSolo}
-          >
-            {t('live.soloExit')}
-          </Button>
-        )}
-
-        {!isSolo && totalPages > 1 && (
-          <Pagination
-            size="small"
-            shape="rounded"
-            count={totalPages}
-            page={safePage + 1}
-            onChange={(_, p) => onPageChange(p - 1)}
-          />
-        )}
-
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={layout}
-          aria-label={t('live.layoutLabel')}
-          onChange={(_, next: GridLayout | null) => {
-            if (next) onLayoutChange(next);
-          }}
-          sx={{ maxWidth: '100%', overflowX: 'auto' }}
-        >
-          <ToggleButton value="auto">{t('live.layout.auto')}</ToggleButton>
-          <ToggleButton value="1">{t('live.layout.1')}</ToggleButton>
-          <ToggleButton value="2">{t('live.layout.2')}</ToggleButton>
-          <ToggleButton value="4">{t('live.layout.4')}</ToggleButton>
-          <ToggleButton value="8">{t('live.layout.8')}</ToggleButton>
-          <ToggleButton value="9">{t('live.layout.9')}</ToggleButton>
-          <ToggleButton value="16">{t('live.layout.16')}</ToggleButton>
-        </ToggleButtonGroup>
-
+    <>
+      {isSolo && (
         <Button
           size="small"
-          variant="contained"
-          startIcon={<FullscreenIcon />}
-          onClick={onEnterWallFullscreen}
-          sx={{ minHeight: { xs: 36, sm: 34 } }}
+          variant="outlined"
+          startIcon={<GridViewIcon fontSize="small" />}
+          onClick={onExitSolo}
         >
-          {t('live.wallFullscreen')}
+          {t('live.soloExit')}
         </Button>
-      </Stack>
-    </Stack>
+      )}
+
+      {!isSolo && totalPages > 1 && (
+        <Pagination
+          size="small"
+          shape="rounded"
+          count={totalPages}
+          page={safePage + 1}
+          onChange={(_, p) => onPageChange(p - 1)}
+        />
+      )}
+
+      <ToggleButtonGroup
+        size="small"
+        exclusive
+        value={layout}
+        aria-label={t('live.layoutLabel')}
+        onChange={(_, next: GridLayout | null) => {
+          if (next) onLayoutChange(next);
+        }}
+        color="primary"
+        sx={{
+          maxWidth: '100%',
+          overflowX: 'auto',
+          '& .MuiToggleButton-root': {
+            height: 40,
+            minWidth: 40,
+            px: 1.25,
+            fontSize: '0.875rem',
+            '@container (max-width: 460px)': { minWidth: 32, px: 1, fontSize: '0.8125rem' },
+          },
+          '@container (max-width: 460px)': {
+            width: '100%',
+            '& .MuiToggleButton-root': { flexGrow: 1 },
+          },
+        }}
+      >
+        <ToggleButton value="auto">{t('live.layout.auto')}</ToggleButton>
+        <ToggleButton value="1">{t('live.layout.1')}</ToggleButton>
+        <ToggleButton value="2">{t('live.layout.2')}</ToggleButton>
+        <ToggleButton value="4">{t('live.layout.4')}</ToggleButton>
+        <ToggleButton value="8">{t('live.layout.8')}</ToggleButton>
+        <ToggleButton value="9">{t('live.layout.9')}</ToggleButton>
+        <ToggleButton value="16">{t('live.layout.16')}</ToggleButton>
+      </ToggleButtonGroup>
+    </>
   );
 }
 
@@ -395,11 +400,9 @@ export function LiveWallPage() {
   const wallStageRef = useRef<HTMLDivElement | null>(null);
   const hudTimerRef = useRef<number | null>(null);
 
-  const [layout, setLayout] = useState<GridLayout>('auto');
-  const [page, setPage] = useState(0);
-  const [primaryCameraId, setPrimaryCameraId] = useState<string | null>(null);
-  const [soloCameraId, setSoloCameraId] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
+  const [prefs, setPrefs] = useViewPreferences('live', parseLivePreferences);
+  const { layout } = prefs;
+  const [filterPage, setFilterPage] = useState(0);
   const [controlCameraId, setControlCameraId] = useState<string | null>(null);
   const [capturingCameraId, setCapturingCameraId] = useState<string | null>(null);
   const [wallNativeFullscreen, setWallNativeFullscreen] = useState(false);
@@ -418,25 +421,46 @@ export function LiveWallPage() {
     reload,
   } = usePollingQuery(fetcher, 4000, ['cameras', 'overview']);
 
-  useScreenWakeLock(Boolean(cameras && cameras.length > 0));
+  const { filter, setFilter, filtering, matches } = useCameraFilter(cameras);
 
-  const filteredCameras = useMemo(() => {
-    const list = cameras ?? [];
-    const q = filter.trim().toLowerCase();
-    const matched = q
-      ? list.filter(
-          (cam) =>
-            cam.name.toLowerCase().includes(q) ||
-            cam.slug.toLowerCase().includes(q) ||
-            cam.protocol.toLowerCase().includes(q),
-        )
-      : list;
-    return layout === '8' ? applyPrimarySpotlight(matched, primaryCameraId) : matched;
-  }, [cameras, filter, layout, primaryCameraId]);
+  const { selected, cameraIds } = useMemo(() => {
+    const available = new Set(cameras?.map((camera) => camera.id));
+    const remaining = prefs.cameraIds?.filter((id) => available.has(id));
+    if (!remaining || (!remaining.length && prefs.cameraIds?.length)) {
+      return { selected: available, cameraIds: null };
+    }
+    return { selected: new Set(remaining), cameraIds: remaining };
+  }, [cameras, prefs.cameraIds]);
 
   const capacity = LAYOUT_CAPACITIES[layout];
-  const totalPages = capacity ? Math.max(1, Math.ceil(filteredCameras.length / capacity)) : 1;
-  const safePage = Math.min(page, totalPages - 1);
+  const page = Math.min(prefs.page, pageCount(capacity, selected.size) - 1);
+  const primaryCameraId =
+    prefs.primaryCameraId && selected.has(prefs.primaryCameraId) ? prefs.primaryCameraId : null;
+  const soloCameraId =
+    layout !== '1' && selected.size > 1 && prefs.soloCameraId && selected.has(prefs.soloCameraId)
+      ? prefs.soloCameraId
+      : null;
+
+  useEffect(() => {
+    if (!cameras) return;
+    if (
+      prefs.cameraIds?.length !== cameraIds?.length ||
+      prefs.page !== page ||
+      prefs.primaryCameraId !== primaryCameraId ||
+      prefs.soloCameraId !== soloCameraId
+    ) {
+      setPrefs({ layout, page, primaryCameraId, soloCameraId, cameraIds });
+    }
+  }, [cameras, cameraIds, prefs, layout, page, primaryCameraId, soloCameraId, setPrefs]);
+
+  const filteredCameras = useMemo(() => {
+    const visible = matches.filter((camera) => selected.has(camera.id));
+    return layout === '8' ? applyPrimarySpotlight(visible, primaryCameraId) : visible;
+  }, [matches, selected, layout, primaryCameraId]);
+  useScreenWakeLock(filteredCameras.length > 0);
+
+  const totalPages = pageCount(capacity, filteredCameras.length);
+  const safePage = Math.min(filtering ? filterPage : page, totalPages - 1);
   const visibleCameras = useMemo(() => {
     if (!capacity) return filteredCameras;
     const start = safePage * capacity;
@@ -520,6 +544,10 @@ export function LiveWallPage() {
     }
   }, [wallFallbackFullscreen, exitWallFullscreen]);
 
+  const exitSolo = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, soloCameraId: null }));
+  }, [setPrefs]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -527,9 +555,7 @@ export function LiveWallPage() {
           setWallFallbackFullscreen(false);
           return;
         }
-        if (soloCameraId) {
-          setSoloCameraId(null);
-        }
+        if (isSolo) exitSolo();
         return;
       }
       if (
@@ -538,8 +564,7 @@ export function LiveWallPage() {
         !e.metaKey &&
         !e.altKey &&
         !isEditableElement(e.target) &&
-        cameras &&
-        cameras.length > 0
+        filteredCameras.length > 0
       ) {
         e.preventDefault();
         toggleWallFullscreen();
@@ -549,24 +574,47 @@ export function LiveWallPage() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [wallFallbackFullscreen, soloCameraId, cameras, toggleWallFullscreen]);
+  }, [wallFallbackFullscreen, isSolo, exitSolo, filteredCameras.length, toggleWallFullscreen]);
 
-  const handleLayoutChange = useCallback((next: GridLayout) => {
-    setLayout(next);
-    setPage(0);
-    setSoloCameraId(null);
-  }, []);
+  const handleLayoutChange = (next: GridLayout) => {
+    setPrefs((prev) => ({ ...prev, layout: next, page: 0, soloCameraId: null }));
+    setFilterPage(0);
+  };
 
-  const handleToggleSolo = useCallback(
-    (cameraId: string) => {
-      setSoloCameraId((prev) => {
-        if (prev === cameraId) return null;
-        if (layout === '1' || filteredCameras.length <= 1) return null;
-        return cameraId;
-      });
-    },
-    [layout, filteredCameras.length],
-  );
+  const selectVisible = (ids: string[]) => {
+    const cameraIds = ids.length === cameras?.length ? null : ids;
+    setPrefs((prev) => ({ ...prev, cameraIds, page: 0, soloCameraId: null }));
+    setFilterPage(0);
+  };
+
+  const toggleCamera = (id: string) => {
+    const next = new Set(selected);
+    if (!next.delete(id)) next.add(id);
+    selectVisible([...next]);
+  };
+
+  const selectedCount = filteredCameras.length;
+  const allVisible = matches.length > 0 && selectedCount === matches.length;
+  const toggleAll = () => {
+    const next = new Set(selected);
+    for (const camera of matches) {
+      if (allVisible) next.delete(camera.id);
+      else next.add(camera.id);
+    }
+    selectVisible([...next]);
+  };
+
+  const handlePageChange = (next: number) => {
+    if (filtering) setFilterPage(next);
+    else setPrefs((prev) => ({ ...prev, page: next }));
+  };
+
+  const handleToggleSolo = (cameraId: string) => {
+    if (soloCameraId === cameraId) exitSolo();
+    else if (layout !== '1' && filteredCameras.length > 1) {
+      setPrefs((prev) => ({ ...prev, soloCameraId: cameraId }));
+    }
+  };
 
   const handleCaptureEventSnapshot = async (camera: Camera) => {
     setCapturingCameraId(camera.id);
@@ -586,29 +634,31 @@ export function LiveWallPage() {
   };
 
   const handlePromotePrimary = (cameraId: string) => {
-    setPrimaryCameraId(cameraId);
-    setPage(0);
+    setPrefs((prev) => ({ ...prev, primaryCameraId: cameraId, page: 0 }));
+    setFilterPage(0);
   };
 
   const renderCameraGrid = () => {
     if (!cameras || cameras.length === 0) {
       return (
         <Card>
-          <CardContent>
-            <EmptyState message={t('live.empty')} />
-            <Stack alignItems="center" sx={{ pb: 2 }}>
+          <EmptyState
+            icon={<VideocamOutlinedIcon />}
+            message={t('live.empty')}
+            action={
               <Button component={RouterLink} to="/cameras" variant="contained">
                 {t('live.manageCameras')}
               </Button>
-            </Stack>
-          </CardContent>
+            }
+          />
         </Card>
       );
     }
+    if (matches.length === 0) return null;
     if (filteredCameras.length === 0) {
       return (
         <Card>
-          <EmptyState message={t('live.emptyFiltered')} />
+          <EmptyState message={t('live.noneSelected')} />
         </Card>
       );
     }
@@ -658,8 +708,8 @@ export function LiveWallPage() {
             safePage={safePage}
             isSolo={isSolo}
             onLayoutChange={handleLayoutChange}
-            onPageChange={setPage}
-            onExitSolo={() => setSoloCameraId(null)}
+            onPageChange={handlePageChange}
+            onExitSolo={exitSolo}
             onExitFullscreen={exitWallFullscreen}
           />
         )}
@@ -709,15 +759,26 @@ export function LiveWallPage() {
           title={t('live.title')}
           subtitle={isMobile ? undefined : t('live.subtitle')}
           actions={
-            <Button
-              variant="outlined"
-              size={isMobile ? 'small' : 'medium'}
-              startIcon={<RefreshIcon />}
-              onClick={reload}
-              disabled={loading}
-            >
-              {t('common.refresh')}
-            </Button>
+            <>
+              <Button
+                variant="contained"
+                size={isMobile ? 'small' : 'medium'}
+                startIcon={<FullscreenIcon />}
+                onClick={toggleWallFullscreen}
+                disabled={!displayedCameras.length}
+              >
+                {t('live.wallFullscreen')}
+              </Button>
+              <Button
+                variant="outlined"
+                size={isMobile ? 'small' : 'medium'}
+                startIcon={<RefreshIcon />}
+                onClick={reload}
+                disabled={loading}
+              >
+                {t('common.refresh')}
+              </Button>
+            </>
           }
         />
       )}
@@ -736,21 +797,47 @@ export function LiveWallPage() {
 
       {cameras && (
         <Stack spacing={isMobile ? 1.5 : 2}>
-          {!isWallFullscreen && (
-            <LiveWallToolbar
-              filter={filter}
-              layout={layout}
-              totalPages={totalPages}
-              safePage={safePage}
-              isSolo={isSolo}
-              onFilterChange={(next) => {
+          {!isWallFullscreen && cameras.length > 0 && (
+            <CameraSelector
+              source="live"
+              searchQuery={filter}
+              onSearch={(next) => {
                 setFilter(next);
-                setPage(0);
+                setFilterPage(0);
               }}
-              onLayoutChange={handleLayoutChange}
-              onPageChange={setPage}
-              onExitSolo={() => setSoloCameraId(null)}
-              onEnterWallFullscreen={toggleWallFullscreen}
+              cameras={matches}
+              selectedCameraIds={[...selected]}
+              streamToken={streamToken}
+              onSelect={toggleCamera}
+              afterSearch={
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={toggleAll}
+                  disabled={!matches.length}
+                  sx={{ height: 40, whiteSpace: 'nowrap', gap: 1 }}
+                  aria-label={t(allVisible ? 'live.deselectAll' : 'live.selectAll')}
+                >
+                  {t(allVisible ? 'live.deselectAll' : 'live.selectAll')}
+                  <Box
+                    component="span"
+                    sx={{ fontVariantNumeric: 'tabular-nums', color: 'text.secondary' }}
+                  >
+                    {selectedCount}/{matches.length}
+                  </Box>
+                </Button>
+              }
+              controls={
+                <LiveWallToolbar
+                  layout={layout}
+                  totalPages={totalPages}
+                  safePage={safePage}
+                  isSolo={isSolo}
+                  onLayoutChange={handleLayoutChange}
+                  onPageChange={handlePageChange}
+                  onExitSolo={exitSolo}
+                />
+              }
             />
           )}
 

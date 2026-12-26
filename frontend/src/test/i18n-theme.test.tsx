@@ -1,8 +1,9 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { CapacityBar } from '../components/CapacityBar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { CopyIconButton } from '../components/common/CopyIconButton';
 import { SecretTextField } from '../components/common/SecretTextField';
 import { useNotify } from '../components/common/notificationContext';
 import { ThemeLangControls } from '../components/ThemeLangControls';
@@ -109,10 +110,10 @@ describe('i18n, MUI v6 colorSchemes, and shared UI primitives', () => {
     expect(light?.primary.light).toBe('#00b894');
     expect(light?.warning.main).toBe('#b45309');
     expect(light?.success.main).toBe('#047857');
-    expect(light?.background.default).toBe('#f3f8f7');
+    expect(light?.background.default).toBe('#f4f6f9');
     expect(dark?.primary.main).toBe('#26d0ae');
     expect(dark?.primary.dark).toBe('#00b894');
-    expect(dark?.background.default).toBe('#0a1211');
+    expect(dark?.background.default).toBe('#0a0d12');
     expect(zhTheme.components?.MuiAlert?.defaultProps?.closeText).toBe('关闭');
     expect(zhTheme.components?.MuiAutocomplete?.defaultProps?.noOptionsText).toBe('没有可用选项');
     expect(enTheme.components?.MuiAlert?.defaultProps?.closeText).toBeUndefined();
@@ -214,5 +215,55 @@ describe('i18n, MUI v6 colorSchemes, and shared UI primitives', () => {
         bitrateBps: 2_000_000,
       }),
     ).toBe('H264 / AAC · 1920×1080 · 15 fps · 2.0 Mbps');
+  });
+
+  it('copies text via fallback execCommand inside dialogs on non-secure HTTP origins', async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const originalExecCommand = document.execCommand;
+    let copiedSelection = '';
+    let copiedInsideDialog = false;
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    document.execCommand = vi.fn((cmd: string) => {
+      if (cmd !== 'copy') return false;
+      const active = document.activeElement;
+      if (active instanceof HTMLTextAreaElement) {
+        copiedSelection = active.value.slice(
+          active.selectionStart ?? 0,
+          active.selectionEnd ?? active.value.length,
+        );
+        copiedInsideDialog = Boolean(active.closest('[role="dialog"]'));
+        return true;
+      }
+      return false;
+    });
+
+    try {
+      renderWithProviders(
+        <div role="dialog">
+          <CopyIconButton value="rtsp://api:owl_test@192.0.2.10:8554/cat-room/main" />
+        </div>,
+      );
+
+      const copyBtn = screen.getByRole('button', { name: 'Copy' });
+      act(() => {
+        copyBtn.focus();
+        fireEvent.click(copyBtn);
+      });
+
+      await waitFor(() => {
+        expect(copiedSelection).toBe('rtsp://api:owl_test@192.0.2.10:8554/cat-room/main');
+      });
+      expect(copiedInsideDialog).toBe(true);
+      expect(copyBtn.querySelector('[data-testid="CheckIcon"]')).not.toBeNull();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      }
+      document.execCommand = originalExecCommand;
+    }
   });
 });

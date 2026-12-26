@@ -12,8 +12,10 @@ import LinearProgress from '@mui/material/LinearProgress';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import FiberManualRecordOutlinedIcon from '@mui/icons-material/FiberManualRecordOutlined';
 import NotificationsActiveOutlinedIcon from '@mui/icons-material/NotificationsActiveOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import { api } from '../api/client';
 import type { Camera, CameraEvent, OverviewResponse } from '../api/types';
@@ -41,7 +43,7 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
   return (
     <SectionCard
       testId="overview-cameras-card"
-      icon={<VideocamOutlinedIcon fontSize="small" color="primary" />}
+      icon={<VideocamOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
       title={t('overview.camerasTitle')}
       actions={
         <Button
@@ -56,14 +58,15 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
       }
     >
       {cameras.length === 0 ? (
-        <>
-          <EmptyState message={t('live.empty')} />
-          <Stack alignItems="center" sx={{ pb: 1 }}>
+        <EmptyState
+          icon={<VideocamOutlinedIcon />}
+          message={t('live.empty')}
+          action={
             <Button component={RouterLink} to="/cameras" variant="contained" size="small">
               {t('live.manageCameras')}
             </Button>
-          </Stack>
-        </>
+          }
+        />
       ) : (
         <Box
           sx={{
@@ -89,7 +92,15 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
                 })
               : '';
             return (
-              <Card key={cam.id} variant="outlined" sx={{ minWidth: 0 }}>
+              <Card
+                key={cam.id}
+                variant="outlined"
+                sx={{
+                  minWidth: 0,
+                  transition: 'border-color 150ms ease',
+                  '&:hover': { borderColor: 'primary.main' },
+                }}
+              >
                 <CardActionArea component={RouterLink} to="/live" sx={{ height: '100%' }}>
                   <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
                     <Stack
@@ -99,9 +110,27 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
                       justifyContent="space-between"
                       sx={{ mb: 0.75 }}
                     >
-                      <Typography variant="body2" fontWeight={600} noWrap title={cam.name}>
-                        {cam.name}
-                      </Typography>
+                      <Stack
+                        direction="row"
+                        spacing={0.75}
+                        alignItems="center"
+                        sx={{ minWidth: 0 }}
+                      >
+                        <Box
+                          component="span"
+                          sx={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: '50%',
+                            flexShrink: 0,
+                            bgcolor:
+                              status.color === 'default' ? 'text.disabled' : `${status.color}.main`,
+                          }}
+                        />
+                        <Typography variant="body2" fontWeight={600} noWrap title={cam.name}>
+                          {cam.name}
+                        </Typography>
+                      </Stack>
                       <Chip
                         size="small"
                         color={status.color}
@@ -148,7 +177,7 @@ function RecentEventsSection({ cameras, events }: { cameras: Camera[]; events: C
   return (
     <SectionCard
       testId="overview-events-card"
-      icon={<NotificationsActiveOutlinedIcon fontSize="small" color="primary" />}
+      icon={<NotificationsActiveOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
       title={t('overview.recentEventsTitle')}
       actions={
         <Button
@@ -273,6 +302,7 @@ export function OverviewPage() {
         <Stack spacing={{ xs: 2, sm: 3 }}>
           <KpiGrid>
             <KpiCard
+              icon={<VideocamOutlinedIcon fontSize="small" />}
               label={t('live.kpi.online')}
               value={`${overview.cameras.online}/${overview.cameras.total}`}
               footer={t('live.kpi.onlineDetail', {
@@ -282,6 +312,7 @@ export function OverviewPage() {
               })}
             />
             <KpiCard
+              icon={<FiberManualRecordOutlinedIcon fontSize="small" />}
               label={t('live.kpi.recording')}
               value={overview.cameras.recording}
               footer={t('live.kpi.recordingDetail', {
@@ -290,18 +321,20 @@ export function OverviewPage() {
               })}
             />
             <KpiCard
+              icon={<NotificationsActiveOutlinedIcon fontSize="small" />}
               label={t('live.kpi.events')}
               value={overview.events_24h}
               footer={t('live.kpi.eventsDetail')}
             />
             <KpiCard
+              icon={<StorageOutlinedIcon fontSize="small" />}
               label={t('live.kpi.storage')}
               value={`${storagePct}%`}
               bar={
                 <LinearProgress
                   variant="determinate"
                   value={storagePct}
-                  sx={{ height: 6, borderRadius: 99, mb: 1 }}
+                  sx={{ height: 5, borderRadius: '3px', mb: 1 }}
                 />
               }
               footer={

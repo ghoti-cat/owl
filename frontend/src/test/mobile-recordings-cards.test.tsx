@@ -103,7 +103,7 @@ function makeSegment(
 }
 
 describe('commercial recordings switcher, monitor-over-timeline mobile layout, and precision timeline', () => {
-  it('supports 1-click single camera switching, 2x2 sync slot badges, quick search for >5 cameras, and snapshot fallback', async () => {
+  it('supports 1-click single camera switching, 2x2 sync slot badges, camera search, and snapshot fallback', async () => {
     const today = '2026-12-09';
     const dayStart = new Date(2026, 11, 9, 0, 0, 0, 0).getTime();
     const t8 = new Date(dayStart + 8 * 3600_000).toISOString();
@@ -140,8 +140,7 @@ describe('commercial recordings switcher, monitor-over-timeline mobile layout, a
     fireEvent.error(img!);
     expect(cam1Card.querySelector('img')).toBeNull();
 
-    // Quick search filter appears for >5 cameras and filters camera cards
-    const searchInput = screen.getByLabelText('Filter cameras…');
+    const searchInput = screen.getByLabelText('Filter cameras');
     await user.type(searchInput, 'Camera 6');
     expect(screen.getByTestId('recording-camera-card-cam-6')).toBeInTheDocument();
     expect(screen.queryByTestId('recording-camera-card-cam-2')).not.toBeInTheDocument();

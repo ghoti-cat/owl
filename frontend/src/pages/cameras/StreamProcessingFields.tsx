@@ -1,12 +1,11 @@
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
 import FormControl from '@mui/material/FormControl';
-import FormControlLabel from '@mui/material/FormControlLabel';
 import InputLabel from '@mui/material/InputLabel';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
-import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import type { AudioTranscodeMode, CameraStreamInfo, VideoTranscodeMode } from '../../api/types';
@@ -60,6 +59,8 @@ interface DetectedStreamInfoBannerProps {
   subStreamInfo?: CameraStreamInfo;
   videoTranscode: VideoTranscodeMode;
   audioTranscode: AudioTranscodeMode;
+  onEnableAudioAac?: () => void;
+  onEnableVideoH264?: () => void;
 }
 
 export function DetectedStreamInfoBanner({
@@ -67,6 +68,8 @@ export function DetectedStreamInfoBanner({
   subStreamInfo,
   videoTranscode,
   audioTranscode,
+  onEnableAudioAac,
+  onEnableVideoH264,
 }: DetectedStreamInfoBannerProps) {
   const { t } = useI18n();
   if (!streamInfo && !subStreamInfo) {
@@ -117,14 +120,32 @@ export function DetectedStreamInfoBanner({
       </Box>
 
       {showAudioTip && (
-        <Alert severity="info">
+        <Alert
+          severity="info"
+          action={
+            onEnableAudioAac ? (
+              <Button color="inherit" size="small" variant="outlined" onClick={onEnableAudioAac}>
+                {t('cameraForm.enableAacAction')}
+              </Button>
+            ) : undefined
+          }
+        >
           {t('cameraForm.audioTranscodeTip', {
             codec: (primary.audio_codec || 'PCM').toUpperCase(),
           })}
         </Alert>
       )}
       {showVideoTip && (
-        <Alert severity="info">
+        <Alert
+          severity="info"
+          action={
+            onEnableVideoH264 ? (
+              <Button color="inherit" size="small" variant="outlined" onClick={onEnableVideoH264}>
+                {t('cameraForm.enableH264Action')}
+              </Button>
+            ) : undefined
+          }
+        >
           {t('cameraForm.videoTranscodeTip', {
             codec: (primary.video_codec || 'HEVC').toUpperCase(),
           })}
@@ -134,45 +155,35 @@ export function DetectedStreamInfoBanner({
   );
 }
 
-interface StreamProcessingSectionProps {
+interface TranscodingFieldsSectionProps {
   videoTranscode: VideoTranscodeMode;
   audioTranscode: AudioTranscodeMode;
   targetWidth: number;
   targetBitrateKbps: string;
-  nativeEventsEnabled: boolean;
-  aiDetectEnabled: boolean;
-  backupEnabled: boolean;
   onVideoTranscodeChange: (mode: VideoTranscodeMode) => void;
   onAudioTranscodeChange: (mode: AudioTranscodeMode) => void;
   onTargetWidthChange: (width: number) => void;
   onTargetBitrateChange: (kbps: string) => void;
-  onNativeEventsChange: (enabled: boolean) => void;
-  onAiDetectChange: (enabled: boolean) => void;
-  onBackupEnabledChange: (enabled: boolean) => void;
 }
 
-export function StreamProcessingSection({
+export function TranscodingFieldsSection({
   videoTranscode,
   audioTranscode,
   targetWidth,
   targetBitrateKbps,
-  nativeEventsEnabled,
-  aiDetectEnabled,
-  backupEnabled,
   onVideoTranscodeChange,
   onAudioTranscodeChange,
   onTargetWidthChange,
   onTargetBitrateChange,
-  onNativeEventsChange,
-  onAiDetectChange,
-  onBackupEnabledChange,
-}: StreamProcessingSectionProps) {
+}: TranscodingFieldsSectionProps) {
   const { t } = useI18n();
   const resolutionPreset = presetFromWidth(targetWidth);
 
   return (
-    <Stack spacing={2} sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 1.5 }}>
-      <Typography variant="subtitle2">{t('cameraForm.processingTitle')}</Typography>
+    <Stack spacing={1.75}>
+      <Typography variant="caption" color="text.secondary" fontWeight={700}>
+        {t('cameraForm.processingTitle')}
+      </Typography>
 
       <Box
         sx={{
@@ -215,6 +226,7 @@ export function StreamProcessingSection({
             display: 'grid',
             gap: 2,
             gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+            alignItems: 'start',
           }}
         >
           <FormControl size="small" fullWidth>
@@ -240,6 +252,7 @@ export function StreamProcessingSection({
             size="small"
             type="number"
             label={t('cameraForm.targetBitrateLabel')}
+            helperText={t('cameraForm.targetBitrateHelper')}
             value={targetBitrateKbps}
             onChange={(e) => onTargetBitrateChange(e.target.value)}
             slotProps={{ htmlInput: { min: 0, step: 100 } }}
@@ -247,44 +260,6 @@ export function StreamProcessingSection({
           />
         </Box>
       )}
-
-      <Box>
-        <Typography variant="caption" color="text.secondary" fontWeight={700} display="block">
-          {t('cameraForm.featuresTitle')}
-        </Typography>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} flexWrap="wrap" useFlexGap>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                checked={nativeEventsEnabled}
-                onChange={(_, checked) => onNativeEventsChange(checked)}
-              />
-            }
-            label={<Typography variant="body2">{t('cameraForm.nativeEventsLabel')}</Typography>}
-          />
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                checked={aiDetectEnabled}
-                onChange={(_, checked) => onAiDetectChange(checked)}
-              />
-            }
-            label={<Typography variant="body2">{t('cameraForm.aiDetectLabel')}</Typography>}
-          />
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                checked={backupEnabled}
-                onChange={(_, checked) => onBackupEnabledChange(checked)}
-              />
-            }
-            label={<Typography variant="body2">{t('cameraForm.backupEnabledLabel')}</Typography>}
-          />
-        </Stack>
-      </Box>
     </Stack>
   );
 }
