@@ -17,12 +17,17 @@ import { useI18n } from '../../i18n/context';
 interface PtzDirectionPadProps {
   mode: 'click' | 'hold';
   variant?: 'panel' | 'overlay';
+  compact?: boolean;
   disabled: boolean;
   onMove: (pan: number, tilt: number, zoom: number) => void;
   onStop: () => void;
   showCalibrate?: boolean;
   onCalibrate?: () => void;
 }
+
+const COMPACT_OVERLAY_BTN_QUERY = {
+  '@container (max-width: 440px)': { width: 30, height: 30, p: 0.25 },
+} as const;
 
 const OVERLAY_BTN_SX = {
   width: { xs: 44, sm: 36 },
@@ -99,6 +104,7 @@ function buildHoldHandlers(isHold: boolean, onTrigger: () => void, onRelease: ()
 function PadActionButton({
   isHold,
   isOverlay,
+  compact,
   label,
   icon,
   disabled,
@@ -107,6 +113,7 @@ function PadActionButton({
 }: {
   isHold: boolean;
   isOverlay: boolean;
+  compact: boolean;
   label: string;
   icon: ReactNode;
   disabled: boolean;
@@ -114,6 +121,7 @@ function PadActionButton({
   onRelease: () => void;
 }) {
   const handlers = buildHoldHandlers(isHold, onTrigger, onRelease);
+  const overlaySx = compact ? { ...OVERLAY_BTN_SX, ...COMPACT_OVERLAY_BTN_QUERY } : OVERLAY_BTN_SX;
   return (
     <Tooltip title={label}>
       <span>
@@ -122,7 +130,7 @@ function PadActionButton({
           aria-label={label}
           disabled={disabled}
           {...handlers}
-          sx={isOverlay ? OVERLAY_BTN_SX : PANEL_BTN_SX}
+          sx={isOverlay ? overlaySx : PANEL_BTN_SX}
         >
           {icon}
         </IconButton>
@@ -134,6 +142,7 @@ function PadActionButton({
 export function PtzDirectionPad({
   mode,
   variant,
+  compact = false,
   disabled,
   onMove,
   onStop,
@@ -181,6 +190,9 @@ export function PtzDirectionPad({
   };
 
   const iconSize = isOverlay ? 'small' : 'medium';
+  const overlayStopSx = compact
+    ? { ...OVERLAY_STOP_SX, ...COMPACT_OVERLAY_BTN_QUERY }
+    : OVERLAY_STOP_SX;
 
   return (
     <Box>
@@ -191,7 +203,17 @@ export function PtzDirectionPad({
             ? { xs: 'repeat(3, 44px)', sm: 'repeat(3, 36px)' }
             : 'repeat(3, 48px)',
           ...(isOverlay
-            ? { '@media (pointer: coarse)': { gridTemplateColumns: 'repeat(3, 44px)' } }
+            ? {
+                '@media (pointer: coarse)': { gridTemplateColumns: 'repeat(3, 44px)' },
+                ...(compact
+                  ? {
+                      '@container (max-width: 440px)': {
+                        gridTemplateColumns: 'repeat(3, 30px)',
+                        gap: 0.35,
+                      },
+                    }
+                  : {}),
+              }
             : {}),
           gap: isOverlay ? 0.5 : 1,
           justifyContent: 'center',
@@ -204,6 +226,7 @@ export function PtzDirectionPad({
         <PadActionButton
           isHold={isHold}
           isOverlay={isOverlay}
+          compact={compact}
           label={t('control.ptzUp')}
           icon={<KeyboardArrowUpIcon fontSize={iconSize} />}
           disabled={disabled}
@@ -214,6 +237,7 @@ export function PtzDirectionPad({
         <PadActionButton
           isHold={isHold}
           isOverlay={isOverlay}
+          compact={compact}
           label={t('control.ptzLeft')}
           icon={<KeyboardArrowLeftIcon fontSize={iconSize} />}
           disabled={disabled}
@@ -231,7 +255,7 @@ export function PtzDirectionPad({
                 if (isOverlay) e.stopPropagation();
                 handleExplicitStop();
               }}
-              sx={isOverlay ? OVERLAY_STOP_SX : PANEL_STOP_SX}
+              sx={isOverlay ? overlayStopSx : PANEL_STOP_SX}
             >
               <StopCircleOutlinedIcon fontSize={iconSize} />
             </IconButton>
@@ -240,6 +264,7 @@ export function PtzDirectionPad({
         <PadActionButton
           isHold={isHold}
           isOverlay={isOverlay}
+          compact={compact}
           label={t('control.ptzRight')}
           icon={<KeyboardArrowRightIcon fontSize={iconSize} />}
           disabled={disabled}
@@ -250,6 +275,7 @@ export function PtzDirectionPad({
         <PadActionButton
           isHold={isHold}
           isOverlay={isOverlay}
+          compact={compact}
           label={t('control.ptzDown')}
           icon={<KeyboardArrowDownIcon fontSize={iconSize} />}
           disabled={disabled}
@@ -264,6 +290,7 @@ export function PtzDirectionPad({
           <PadActionButton
             isHold={isHold}
             isOverlay
+            compact={compact}
             label={t('control.zoomIn')}
             icon={<ZoomInIcon fontSize="small" />}
             disabled={disabled}
@@ -273,6 +300,7 @@ export function PtzDirectionPad({
           <PadActionButton
             isHold={isHold}
             isOverlay
+            compact={compact}
             label={t('control.zoomOut')}
             icon={<ZoomOutIcon fontSize="small" />}
             disabled={disabled}

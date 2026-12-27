@@ -107,6 +107,19 @@ describe('mobile PWA shell, service worker bypass, and responsive cards', () => 
     expect(within(header).getByText('Owl')).toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: 'Dark' })).not.toBeInTheDocument();
 
+    // Ensure <main> reserves mobile bottom clearance above the fixed BottomNavigation
+    // without a responsive `padding` shorthand overriding `padding-bottom`.
+    const main = screen.getByRole('main');
+    const mainClasses = [...main.classList].filter((cls) => cls.startsWith('css-'));
+    const styleText = [...document.querySelectorAll('style')]
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    const mainCss = mainClasses
+      .flatMap((cls) => styleText.match(new RegExp(`\\.${cls}[^{]*\\{[^}]*\\}`, 'g')) ?? [])
+      .join('\n');
+    expect(mainCss).toContain('padding-bottom:calc(80px + env(safe-area-inset-bottom, 0px))');
+    expect(mainCss).not.toMatch(/(?:^|[{;])\s*padding:/);
+
     const bottomNav = screen.getByRole('navigation', { name: 'Open navigation menu' });
     expect(within(bottomNav).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
     expect(within(bottomNav).getByRole('link', { name: 'Live Wall' })).toBeInTheDocument();

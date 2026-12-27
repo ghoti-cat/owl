@@ -35,7 +35,11 @@ export function KpiCard({
   compact = false,
 }: KpiCardProps) {
   const card = (
-    <Card variant="outlined" data-testid={testId} sx={{ height: '100%', minWidth: 0 }}>
+    <Card
+      variant="outlined"
+      data-testid={testId}
+      sx={{ height: '100%', minWidth: 0, containerType: 'inline-size' }}
+    >
       <CardContent
         sx={{
           ...(compact ? { py: 1.5, px: 2, '&:last-child': { pb: 1.5 }, gap: 1 } : {}),
@@ -96,8 +100,10 @@ export function KpiCard({
                 justifyContent="space-between"
                 alignItems="flex-start"
                 spacing={1}
+                flexWrap="wrap"
+                useFlexGap
               >
-                <Box sx={{ minWidth: 0 }}>
+                <Box sx={{ minWidth: 0, flex: '1 1 80px' }}>
                   <Typography
                     variant="caption"
                     color="text.secondary"
@@ -122,8 +128,22 @@ export function KpiCard({
                     {value}
                   </Typography>
                 </Box>
-                {(action ??
-                  (icon && (
+                {(action ? (
+                  <Box
+                    sx={{
+                      flexShrink: 0,
+                      maxWidth: '100%',
+                      '@container (max-width: 220px)': {
+                        width: '100%',
+                        mb: 0.75,
+                        '& .MuiButton-root': { width: '100%' },
+                      },
+                    }}
+                  >
+                    {action}
+                  </Box>
+                ) : (
+                  icon && (
                     <Box
                       sx={(theme) => ({
                         width: 34,
@@ -141,8 +161,8 @@ export function KpiCard({
                     >
                       {icon}
                     </Box>
-                  ))) ||
-                  null}
+                  )
+                )) || null}
               </Stack>
               {bar}
             </Box>

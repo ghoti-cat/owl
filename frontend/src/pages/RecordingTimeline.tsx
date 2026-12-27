@@ -741,13 +741,21 @@ export function RecordingTimeline({
           </Stack>
         </Stack>
 
-        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Stack
+          direction="row"
+          spacing={0.5}
+          alignItems="center"
+          sx={{
+            width: { xs: '100%', sm: 'auto' },
+            justifyContent: { xs: 'space-between', sm: 'flex-end' },
+          }}
+        >
           <IconButton
             size="small"
             aria-label={t('recordings.panPrev')}
             disabled={offsetMs <= 0}
             onClick={() => handlePan(-1)}
-            sx={{ minWidth: isMobile ? 38 : 30, minHeight: isMobile ? 38 : 30 }}
+            sx={{ minWidth: isMobile ? 34 : 30, minHeight: isMobile ? 36 : 30, flexShrink: 0 }}
           >
             <ChevronLeftIcon fontSize="small" />
           </IconButton>
@@ -760,6 +768,14 @@ export function RecordingTimeline({
             onChange={(_, next: number | null) => {
               if (next) handleZoomPresetChange(next);
             }}
+            sx={{
+              flex: { xs: '1 1 auto', sm: '0 0 auto' },
+              minWidth: 0,
+              '& .MuiToggleButton-root': {
+                flex: { xs: 1, sm: '0 0 auto' },
+                minWidth: 0,
+              },
+            }}
           >
             {ZOOM_PRESETS.map((preset) => (
               <ToggleButton
@@ -767,7 +783,7 @@ export function RecordingTimeline({
                 value={preset.ms}
                 sx={{
                   py: isMobile ? 0.5 : 0.25,
-                  px: isMobile ? 1.1 : 0.9,
+                  px: { xs: 0.5, sm: 0.9 },
                   minHeight: isMobile ? 36 : 28,
                   fontSize: '0.72rem',
                   fontFamily: MONO_FONT_FAMILY,
@@ -787,6 +803,7 @@ export function RecordingTimeline({
               label={formatSpanBadge(windowMs)}
               sx={{
                 height: 24,
+                flexShrink: 0,
                 fontFamily: MONO_FONT_FAMILY,
                 fontSize: '0.7rem',
                 fontWeight: 700,
@@ -799,7 +816,7 @@ export function RecordingTimeline({
             aria-label={t('recordings.panNext')}
             disabled={offsetMs >= maxOffsetMs}
             onClick={() => handlePan(1)}
-            sx={{ minWidth: isMobile ? 38 : 30, minHeight: isMobile ? 38 : 30 }}
+            sx={{ minWidth: isMobile ? 34 : 30, minHeight: isMobile ? 36 : 30, flexShrink: 0 }}
           >
             <ChevronRightIcon fontSize="small" />
           </IconButton>

@@ -398,7 +398,7 @@ export function UsersTab() {
             spacing={1}
           >
             <Stack spacing={0.5}>
-              <Stack direction="row" spacing={1} alignItems="center">
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                 <Typography variant="subtitle2">{t('users.oauthTitle')}</Typography>
                 <Chip
                   size="small"

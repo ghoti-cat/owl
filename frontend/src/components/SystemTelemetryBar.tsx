@@ -216,17 +216,25 @@ export function SystemTelemetryBar({ telemetry }: { telemetry: SystemTelemetry }
         >
           <Stack
             direction="row"
-            spacing={1}
             alignItems="center"
-            sx={{ minWidth: 0, flex: 1, overflow: 'hidden' }}
+            flexWrap="wrap"
+            useFlexGap
+            sx={{ minWidth: 0, flex: 1, columnGap: 1.25, rowGap: 0.25 }}
           >
-            <Typography
-              variant="caption"
-              noWrap
-              sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}
-            >
-              {`${t('telemetry.cpu')} ${cpuPct}% · ${t('telemetry.gpu')} ${gpuValueText} · ${t('telemetry.memory')} ${memPct}% · ${t('telemetry.disk')} ${diskPct}%`}
-            </Typography>
+            {[
+              `${t('telemetry.cpu')} ${cpuPct}%`,
+              `${t('telemetry.gpu')} ${gpuValueText}`,
+              `${t('telemetry.memory')} ${memPct}%`,
+              `${t('telemetry.disk')} ${diskPct}%`,
+            ].map((item) => (
+              <Typography
+                key={item}
+                variant="caption"
+                sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
+              >
+                {item}
+              </Typography>
+            ))}
           </Stack>
           {mobileExpanded ? (
             <ExpandLessIcon fontSize="small" sx={{ flexShrink: 0, ml: 0.5 }} />

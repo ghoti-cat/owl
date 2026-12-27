@@ -476,7 +476,7 @@ export function RecordingSyncPlayer(playback: RecordingSyncPlayerProps) {
               {isPlaying ? <PauseIcon /> : <PlayArrowIcon />}
             </IconButton>
           </Tooltip>
-          <MonoBadge value={formatClock(playheadMs)} />
+          <MonoBadge value={formatClock(playheadMs)} noWrap />
         </Stack>
         <ToggleButtonGroup
           size="small"

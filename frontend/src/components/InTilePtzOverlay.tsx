@@ -6,9 +6,14 @@ import { PtzDirectionPad } from './common/PtzDirectionPad';
 interface InTilePtzOverlayProps {
   cameraId: string;
   disabled?: boolean;
+  compact?: boolean;
 }
 
-export function InTilePtzOverlay({ cameraId, disabled = false }: InTilePtzOverlayProps) {
+export function InTilePtzOverlay({
+  cameraId,
+  disabled = false,
+  compact = false,
+}: InTilePtzOverlayProps) {
   const handleMove = useCallback(
     (pan: number, tilt: number, zoom: number) => {
       api.cameraPTZ(cameraId, { action: 'move', pan, tilt, zoom }).catch(() => undefined);
@@ -34,11 +39,21 @@ export function InTilePtzOverlay({ cameraId, disabled = false }: InTilePtzOverla
         bgcolor: 'rgba(10, 14, 20, 0.8)',
         backdropFilter: 'blur(6px)',
         border: '1px solid rgba(148, 163, 184, 0.24)',
+        ...(compact
+          ? {
+              '@container (max-width: 440px)': {
+                right: 6,
+                bottom: 6,
+                p: 0.5,
+              },
+            }
+          : {}),
       }}
     >
       <PtzDirectionPad
         mode="hold"
         variant="overlay"
+        compact={compact}
         disabled={disabled}
         onMove={handleMove}
         onStop={handleStop}

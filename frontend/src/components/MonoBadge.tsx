@@ -15,6 +15,7 @@ interface MonoBadgeProps {
   display?: string;
   prefix?: string;
   copyable?: boolean;
+  noWrap?: boolean;
   tone?: BadgeTone;
 }
 
@@ -49,6 +50,7 @@ export function MonoBadge({
   display,
   prefix,
   copyable = false,
+  noWrap = false,
   tone = 'neutral',
 }: MonoBadgeProps) {
   return (
@@ -64,6 +66,7 @@ export function MonoBadge({
           alignItems: 'center',
           gap: 0.5,
           maxWidth: '100%',
+          flexShrink: noWrap ? 0 : undefined,
           px: 0.75,
           py: 0.2,
           borderRadius: '5px',
@@ -76,8 +79,9 @@ export function MonoBadge({
           fontSize: '0.75rem',
           fontWeight: 600,
           lineHeight: 1.4,
-          overflowWrap: 'anywhere',
-          wordBreak: 'break-all',
+          whiteSpace: noWrap ? 'nowrap' : undefined,
+          overflowWrap: noWrap ? 'normal' : 'anywhere',
+          wordBreak: noWrap ? 'normal' : 'break-all',
         };
       }}
     >

@@ -158,6 +158,7 @@ function PresetsSection({
           startIcon={<BookmarkAddOutlinedIcon />}
           disabled={controlsDisabled || !presetName.trim()}
           onClick={() => onSavePreset(presetName.trim())}
+          sx={{ flexShrink: 0 }}
         >
           {t('control.presetSave')}
         </Button>

@@ -513,10 +513,17 @@ function ProtocolTabsSection({
             '& .MuiTab-root': {
               minHeight: 38,
               py: 0.75,
-              px: 1.5,
+              px: { xs: 0.75, sm: 1.5 },
               borderRadius: 2,
-              fontSize: '0.875rem',
+              fontSize: { xs: '0.78rem', sm: '0.875rem' },
+              flexDirection: { xs: 'column', sm: 'row' },
+              gap: { xs: 0.25, sm: 0 },
+              whiteSpace: 'nowrap',
               transition: 'background-color 150ms ease, color 150ms ease',
+              '& .MuiTab-iconWrapper': {
+                mr: { xs: 0, sm: 0.625 },
+                mb: 0,
+              },
               '&.Mui-selected': {
                 bgcolor: 'background.paper',
                 color: 'primary.main',

@@ -80,6 +80,10 @@ export function RecordingCameraSelector({
               if (next) onSyncModeChange(next);
             }}
             sx={{
+              '@container (max-width: 480px)': {
+                flex: '1 1 auto',
+                '& .MuiToggleButton-root': { flex: 1 },
+              },
               '& .MuiToggleButton-root': {
                 height: 40,
                 px: 1.75,

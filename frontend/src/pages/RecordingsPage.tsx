@@ -375,8 +375,11 @@ function RecordingSegmentCards({
                       {seg.camera_name || cameraNameOf(seg.camera_id)}
                     </Typography>
                   )}
-                  <MonoBadge value={seg.duration_ms ? formatDurationMs(seg.duration_ms) : '—'} />
-                  <MonoBadge value={seg.size_bytes ? formatBytes(seg.size_bytes) : '—'} />
+                  <MonoBadge
+                    value={seg.duration_ms ? formatDurationMs(seg.duration_ms) : '—'}
+                    noWrap
+                  />
+                  <MonoBadge value={seg.size_bytes ? formatBytes(seg.size_bytes) : '—'} noWrap />
                   {renderCodecInfo(seg)}
                 </Stack>
 
@@ -470,7 +473,12 @@ function RecordingDateControls({
   const todayStr = localDateInputValue();
   const parsedDate = dayjs(dateStr);
   const pickerValue = parsedDate.isValid() ? parsedDate : null;
-  const iconBtnSx = { width: 32, height: 40 };
+  const iconBtnSx = {
+    width: 32,
+    height: 40,
+    flexShrink: 0,
+    '@container (max-width: 340px)': { width: 26, p: 0.25 },
+  };
 
   const shiftDate = (deltaDays: number) => {
     const base = parsedDate.isValid() ? parsedDate : dayjs();
@@ -510,7 +518,17 @@ function RecordingDateControls({
           slotProps={{
             textField: {
               size: 'small',
-              sx: { width: 166, flexGrow: { xs: 1, sm: 0 } },
+              sx: {
+                width: 166,
+                minWidth: 0,
+                flexGrow: { xs: 1, sm: 0 },
+                '@container (max-width: 340px)': {
+                  '& .MuiInputBase-root': { pr: 0.5 },
+                  '& .MuiInputBase-input': { px: 1, fontSize: '0.8125rem' },
+                  '& .MuiInputAdornment-root': { ml: 0 },
+                  '& .MuiIconButton-root': { p: 0.5 },
+                },
+              },
             },
           }}
         />
@@ -520,7 +538,13 @@ function RecordingDateControls({
         variant="outlined"
         onClick={() => onSelectDate(todayStr)}
         disabled={dateStr === todayStr}
-        sx={{ minWidth: 'auto', px: 1.25, height: 40 }}
+        sx={{
+          minWidth: 'auto',
+          px: 1.25,
+          height: 40,
+          flexShrink: 0,
+          '@container (max-width: 340px)': { px: 0.75, fontSize: '0.75rem' },
+        }}
       >
         {t('recordings.today')}
       </Button>

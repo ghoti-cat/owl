@@ -30,7 +30,13 @@ export function SystemPage() {
         onChange={(_, next: SystemTab) => setTab(next)}
         variant="scrollable"
         scrollButtons="auto"
-        sx={{ mb: 2.5, borderBottom: 1, borderColor: 'divider' }}
+        allowScrollButtonsMobile
+        sx={{
+          mb: 2.5,
+          borderBottom: 1,
+          borderColor: 'divider',
+          '& .MuiTab-root': { px: { xs: 1.25, sm: 2 } },
+        }}
       >
         <Tab
           value="storage"

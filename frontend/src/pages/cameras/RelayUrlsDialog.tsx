@@ -131,7 +131,10 @@ export function RelayUrlsDialog({
           <CloseIcon fontSize="small" />
         </IconButton>
       </DialogTitle>
-      <DialogContent dividers>
+      <DialogContent
+        dividers
+        sx={fullScreen ? { pb: 'calc(18px + env(safe-area-inset-bottom, 0px))' } : undefined}
+      >
         <Stack spacing={2}>
           <Typography variant="body2" color="text.secondary">
             {t('relay.subtitle')}

@@ -207,13 +207,13 @@ function WallFullscreenHud({
       onDoubleClick={(e) => e.stopPropagation()}
       sx={{
         position: 'absolute',
-        top: 12,
-        right: 12,
+        top: 'calc(12px + env(safe-area-inset-top, 0px))',
+        right: 'calc(12px + env(safe-area-inset-right, 0px))',
         zIndex: 20,
         maxWidth: 'calc(100vw - 24px)',
         px: 1.25,
         py: 0.5,
-        borderRadius: 99,
+        borderRadius: { xs: 2, sm: 99 },
         bgcolor: 'rgba(10, 14, 20, 0.88)',
         backdropFilter: 'blur(10px)',
         border: '1px solid rgba(148, 163, 184, 0.26)',
@@ -232,15 +232,23 @@ function WallFullscreenHud({
           if (next) onLayoutChange(next);
         }}
         sx={{
+          bgcolor: 'rgba(15, 23, 42, 0.72)',
           '& .MuiToggleButton-root': {
+            bgcolor: 'transparent',
             color: '#cbd5e1',
             borderColor: 'rgba(148, 163, 184, 0.24)',
             py: 0.25,
-            px: 1,
+            px: { xs: 0.75, sm: 1 },
             minHeight: 30,
+            '&:hover': {
+              bgcolor: 'rgba(148, 163, 184, 0.16)',
+            },
             '&.Mui-selected': {
               bgcolor: 'rgba(38, 208, 174, 0.22)',
               color: '#5eead4',
+              '&:hover': {
+                bgcolor: 'rgba(38, 208, 174, 0.3)',
+              },
             },
           },
         }}
@@ -692,7 +700,10 @@ export function LiveWallPage() {
                 width: '100vw',
                 height: '100dvh',
                 bgcolor: '#050a09',
-                p: 0.75,
+                pt: 'max(6px, env(safe-area-inset-top, 0px))',
+                pb: 'max(6px, env(safe-area-inset-bottom, 0px))',
+                pl: 'max(6px, env(safe-area-inset-left, 0px))',
+                pr: 'max(6px, env(safe-area-inset-right, 0px))',
                 overflow: 'hidden',
                 display: 'flex',
                 flexDirection: 'column',

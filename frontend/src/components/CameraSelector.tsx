@@ -361,7 +361,15 @@ export function CameraSelector({
               justifyContent="flex-end"
               flexWrap="wrap"
               useFlexGap
-              sx={{ ml: 'auto', maxWidth: '100%' }}
+              sx={{
+                ml: 'auto',
+                maxWidth: '100%',
+                '@container (max-width: 480px)': {
+                  width: '100%',
+                  ml: 0,
+                  justifyContent: 'space-between',
+                },
+              }}
             >
               {controls}
             </Stack>

@@ -305,9 +305,9 @@ function CameraMobileCards({
                 </Stack>
 
                 <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                  <MonoBadge value={formatCameraProtocol(t, cam.protocol)} />
-                  {cam.capabilities.ptz && <MonoBadge value={t('cameraForm.cap.ptz')} />}
-                  {cam.ai_detect_enabled && <MonoBadge value="AI" />}
+                  <MonoBadge value={formatCameraProtocol(t, cam.protocol)} noWrap />
+                  {cam.capabilities.ptz && <MonoBadge value={t('cameraForm.cap.ptz')} noWrap />}
+                  {cam.ai_detect_enabled && <MonoBadge value="AI" noWrap />}
                   <Typography variant="caption" color="text.secondary">
                     {cam.retention_days > 0
                       ? t('cameras.retentionDays', { days: cam.retention_days })

@@ -44,6 +44,7 @@ const STAGE_ICON_BTN_SX = {
   minWidth: { xs: 44, sm: 32 },
   minHeight: { xs: 44, sm: 32 },
   '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 },
+  '@container (max-width: 280px)': { minWidth: 30, minHeight: 30, p: 0.5 },
   '&:hover': { bgcolor: 'rgba(148, 163, 184, 0.22)' },
 } as const;
 
@@ -107,6 +108,7 @@ function TileQuickBar({
         bottom: 8,
         zIndex: 4,
         maxWidth: 'calc(100% - 16px)',
+        overflow: 'hidden',
         px: 0.75,
         py: 0.25,
         borderRadius: 99,
@@ -116,6 +118,12 @@ function TileQuickBar({
         opacity: { xs: 1, sm: visible ? 1 : 0 },
         transition: 'opacity 180ms ease',
         '&:focus-within, &:hover': { opacity: 1 },
+        '@container (max-width: 280px)': {
+          left: 4,
+          bottom: 4,
+          maxWidth: 'calc(100% - 8px)',
+          px: 0.35,
+        },
       }}
     >
       {showInlineHeader && (
@@ -127,6 +135,8 @@ function TileQuickBar({
             fontWeight: 600,
             px: 0.75,
             maxWidth: 160,
+            minWidth: 0,
+            '@container (max-width: 260px)': { display: 'none' },
           }}
         >
           {camera.name}
@@ -204,6 +214,7 @@ function TileQuickBar({
           onClick={() => onOpenControl(camera)}
           sx={{
             ml: 0.5,
+            flexShrink: 0,
             minHeight: { xs: 36, sm: 28 },
             py: 0.25,
             px: 1,
@@ -212,6 +223,13 @@ function TileQuickBar({
             '&:hover': {
               borderColor: '#5eead4',
               bgcolor: 'rgba(0, 184, 148, 0.22)',
+            },
+            '@container (max-width: 280px)': {
+              ml: 0.25,
+              minWidth: 0,
+              minHeight: 28,
+              px: 0.75,
+              fontSize: '0.72rem',
             },
           }}
         >
@@ -256,12 +274,28 @@ function TileStatusBadges({
   }
 
   return (
-    <>
+    <Box
+      sx={{
+        position: 'absolute',
+        top: 8,
+        left: 8,
+        right: 8,
+        zIndex: 2,
+        pointerEvents: 'none',
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'space-between',
+        gap: 0.75,
+        '@container (max-width: 280px)': { top: 6, left: 6, right: 6 },
+      }}
+    >
       <Stack
         direction="row"
-        spacing={0.75}
+        spacing={0.5}
         alignItems="center"
-        sx={{ position: 'absolute', top: 10, left: 10, zIndex: 2, pointerEvents: 'none' }}
+        flexWrap="wrap"
+        useFlexGap
+        sx={{ minWidth: 0, flexShrink: 0 }}
       >
         <Chip
           size="small"
@@ -294,6 +328,7 @@ function TileStatusBadges({
               bgcolor: 'rgba(10, 14, 20, 0.78)',
               borderColor: 'rgba(148, 163, 184, 0.24)',
               color: playerMode === 'mse' ? '#5eead4' : '#cbd5e1',
+              '@container (max-width: 260px)': { display: 'none' },
             }}
           />
         )}
@@ -309,32 +344,37 @@ function TileStatusBadges({
               bgcolor: 'rgba(10, 14, 20, 0.78)',
               borderColor: 'rgba(148, 163, 184, 0.24)',
               color: '#cbd5e1',
+              '@container (max-width: 260px)': { display: 'none' },
             }}
           />
         )}
       </Stack>
 
       {telemetry && (
-        <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 2, pointerEvents: 'none' }}>
-          <Box
-            sx={{
-              bgcolor: 'rgba(10, 14, 20, 0.8)',
-              backdropFilter: 'blur(6px)',
-              border: '1px solid rgba(148, 163, 184, 0.22)',
-              borderRadius: '5px',
-              px: 0.75,
-              py: 0.25,
-              color: '#e2e8f0',
-              fontSize: '0.7rem',
-              fontFamily: MONO_FONT_FAMILY,
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {telemetry}
-          </Box>
+        <Box
+          sx={{
+            minWidth: 0,
+            maxWidth: '58%',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            bgcolor: 'rgba(10, 14, 20, 0.8)',
+            backdropFilter: 'blur(6px)',
+            border: '1px solid rgba(148, 163, 184, 0.22)',
+            borderRadius: '5px',
+            px: 0.75,
+            py: 0.25,
+            color: '#e2e8f0',
+            fontSize: '0.7rem',
+            fontFamily: MONO_FONT_FAMILY,
+            fontVariantNumeric: 'tabular-nums',
+            '@container (max-width: 280px)': { display: 'none' },
+          }}
+        >
+          {telemetry}
         </Box>
       )}
-    </>
+    </Box>
   );
 }
 
@@ -368,7 +408,18 @@ function TileFooter({
   const { t } = useI18n();
 
   return (
-    <CardContent sx={{ py: 1, px: 1.5, '&:last-child': { pb: 1 } }}>
+    <CardContent
+      sx={{
+        py: 1,
+        px: 1.5,
+        '&:last-child': { pb: 1 },
+        '@container (max-width: 260px)': {
+          py: 0.75,
+          px: 1,
+          '&:last-child': { pb: 0.75 },
+        },
+      }}
+    >
       <Stack
         direction="row"
         alignItems="center"
@@ -377,14 +428,26 @@ function TileFooter({
         flexWrap="wrap"
         useFlexGap
       >
-        <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+        <Stack
+          direction="row"
+          spacing={0.75}
+          alignItems="center"
+          sx={{ minWidth: 0, flex: '1 1 120px' }}
+        >
           <Typography variant="subtitle2" noWrap title={camera.name}>
             {camera.name}
           </Typography>
-          <MonoBadge value={camera.protocol.toUpperCase()} />
+          <MonoBadge value={camera.protocol.toUpperCase()} noWrap />
         </Stack>
 
-        <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
+        <Stack
+          direction="row"
+          spacing={0.5}
+          alignItems="center"
+          flexWrap="wrap"
+          useFlexGap
+          sx={{ flexShrink: 0, maxWidth: '100%' }}
+        >
           <ToggleButtonGroup
             size="small"
             exclusive
@@ -396,14 +459,26 @@ function TileFooter({
           >
             <ToggleButton
               value="main"
-              sx={{ py: 0.25, px: 0.75, minHeight: { xs: 36, sm: 28 }, fontSize: '0.7rem' }}
+              sx={{
+                py: 0.25,
+                px: 0.75,
+                minHeight: { xs: 36, sm: 28 },
+                fontSize: '0.7rem',
+                '@container (max-width: 260px)': { px: 0.5, minHeight: 30, fontSize: '0.68rem' },
+              }}
             >
               {t('live.stream.main')}
             </ToggleButton>
             <ToggleButton
               value="sub"
               disabled={!hasSub}
-              sx={{ py: 0.25, px: 0.75, minHeight: { xs: 36, sm: 28 }, fontSize: '0.7rem' }}
+              sx={{
+                py: 0.25,
+                px: 0.75,
+                minHeight: { xs: 36, sm: 28 },
+                fontSize: '0.7rem',
+                '@container (max-width: 260px)': { px: 0.5, minHeight: 30, fontSize: '0.68rem' },
+              }}
             >
               {t('live.stream.sub')}
             </ToggleButton>
@@ -415,7 +490,11 @@ function TileFooter({
                 size="small"
                 aria-label={`${t('live.setPrimary')} ${camera.name}`}
                 onClick={() => onPromotePrimary(camera.id)}
-                sx={{ minWidth: { xs: 44, sm: 32 }, minHeight: { xs: 44, sm: 32 } }}
+                sx={{
+                  minWidth: { xs: 44, sm: 32 },
+                  minHeight: { xs: 44, sm: 32 },
+                  '@container (max-width: 260px)': { minWidth: 30, minHeight: 30 },
+                }}
               >
                 <OpenInFullIcon fontSize="small" />
               </IconButton>
@@ -430,7 +509,11 @@ function TileFooter({
                   aria-label={t('live.captureEventSnapshotTooltip')}
                   disabled={capturingSnapshot}
                   onClick={() => onCaptureEventSnapshot(camera)}
-                  sx={{ minWidth: { xs: 44, sm: 32 }, minHeight: { xs: 44, sm: 32 } }}
+                  sx={{
+                    minWidth: { xs: 44, sm: 32 },
+                    minHeight: { xs: 44, sm: 32 },
+                    '@container (max-width: 260px)': { minWidth: 30, minHeight: 30 },
+                  }}
                 >
                   <AddAPhotoOutlinedIcon fontSize="small" />
                 </IconButton>
@@ -444,7 +527,15 @@ function TileFooter({
               variant="outlined"
               startIcon={<TuneOutlinedIcon fontSize="small" />}
               onClick={() => onOpenControl(camera)}
-              sx={{ minHeight: { xs: 36, sm: 30 } }}
+              sx={{
+                minHeight: { xs: 36, sm: 30 },
+                '@container (max-width: 260px)': {
+                  minHeight: 30,
+                  minWidth: 0,
+                  px: 0.75,
+                  fontSize: '0.72rem',
+                },
+              }}
             >
               {t('live.controlButton')}
             </Button>
@@ -600,6 +691,7 @@ export function LiveCameraTile({
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
+        containerType: 'inline-size',
         minWidth: 0,
         minHeight: fillContainer ? 0 : undefined,
         height: fillContainer || isPrimarySpotlight ? '100%' : undefined,
@@ -641,6 +733,7 @@ export function LiveCameraTile({
               }),
           bgcolor: '#070a0f',
           overflow: 'hidden',
+          containerType: 'inline-size',
         }}
       >
         <PinchZoomSurface
@@ -688,7 +781,9 @@ export function LiveCameraTile({
           onOpenControl={onOpenControl}
         />
 
-        {hasPtz && ptzOverlayOpen && <InTilePtzOverlay cameraId={camera.id} disabled={!isAdmin} />}
+        {hasPtz && ptzOverlayOpen && (
+          <InTilePtzOverlay cameraId={camera.id} disabled={!isAdmin} compact={!isTileFullscreen} />
+        )}
       </Box>
 
       {!compactWall && (

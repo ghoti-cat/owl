@@ -201,9 +201,9 @@ function RecentEventsSection({ cameras, events }: { cameras: Camera[]; events: C
               direction={{ xs: 'column', sm: 'row' }}
               spacing={1}
               justifyContent="space-between"
-              alignItems={{ xs: 'flex-start', sm: 'center' }}
+              alignItems={{ xs: 'stretch', sm: 'center' }}
             >
-              <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Box sx={{ minWidth: 0, flex: 1, maxWidth: '100%' }}>
                 <Stack
                   direction="row"
                   spacing={0.75}
@@ -211,13 +211,18 @@ function RecentEventsSection({ cameras, events }: { cameras: Camera[]; events: C
                   flexWrap="wrap"
                   useFlexGap
                 >
-                  <Typography variant="body2" fontWeight={600}>
+                  <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                     {findCameraName(cameras, evt.camera_id, evt.camera_name)}
                   </Typography>
                   <EventBadges event={evt} />
                 </Stack>
                 {evt.summary && (
-                  <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                    sx={{ mt: 0.25, overflowWrap: 'anywhere' }}
+                  >
                     {evt.summary}
                   </Typography>
                 )}

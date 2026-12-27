@@ -244,13 +244,27 @@ function MobileBottomNav({
             minWidth: 0,
             px: 0.5,
             py: 0.75,
+            '@media (max-width: 359px)': {
+              px: 0.25,
+            },
           },
           '& .MuiBottomNavigationAction-label': {
             fontSize: '0.7rem',
+            lineHeight: 1.2,
             whiteSpace: 'nowrap',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             maxWidth: '100%',
+            '&.Mui-selected': {
+              fontSize: '0.7rem',
+              fontWeight: 600,
+            },
+            '@media (max-width: 359px)': {
+              fontSize: '0.65rem',
+              '&.Mui-selected': {
+                fontSize: '0.65rem',
+              },
+            },
           },
         }}
       >
@@ -488,8 +502,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Box
           component="main"
           sx={{
-            p: { xs: 2, md: 3 },
-            pb: isMobile ? 'calc(76px + env(safe-area-inset-bottom, 0px))' : 3,
+            pt: { xs: 2, md: 3 },
+            px: { xs: 2, md: 3 },
+            pb: {
+              xs: 'calc(80px + env(safe-area-inset-bottom, 0px))',
+              md: 3,
+            },
             flex: 1,
             minWidth: 0,
             maxWidth: 1440,

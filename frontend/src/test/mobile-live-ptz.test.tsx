@@ -281,6 +281,7 @@ describe('commercial NVR live monitor center, controls discovery, and mobile liv
       />,
     );
     const controlBtn = screen.getByRole('button', { name: 'Control' });
+    expect(getComputedStyle(screen.getByText('ONVIF').parentElement!).whiteSpace).toBe('nowrap');
     await user.click(controlBtn);
     expect(onOpenControl).toHaveBeenCalledWith(noCapCam);
     unmountTile();
