@@ -680,12 +680,6 @@ func (s *Server) removeContainedSnapshots(paths []string) {
 	}
 }
 
-type deviceGroup struct {
-	id    string
-	disk  telemetry.DiskMetrics
-	roots []string
-}
-
 func defaultDiskUsage(path string) (telemetry.DiskMetrics, bool) {
 	disks := telemetry.DiskUsage([]telemetry.DiskTarget{{Path: path}})
 	if len(disks) == 0 || disks[0].TotalBytes == 0 {
@@ -703,8 +697,8 @@ func buildDiskPressuresWithUsage(
 	settings store.SystemSettings,
 	usageFn func(string) (telemetry.DiskMetrics, bool),
 ) []store.DiskPressure {
-	groups := make([]*deviceGroup, 0, len(roots))
-	byDev := make(map[string]*deviceGroup, len(roots))
+	pressures := make([]store.DiskPressure, 0, len(roots))
+	needsSpace := false
 	seenRoot := make(map[string]struct{}, len(roots))
 
 	for _, raw := range roots {
@@ -718,50 +712,19 @@ func buildDiskPressuresWithUsage(
 		}
 		seenRoot[clean] = struct{}{}
 
-		d, ok := usageFn(clean)
-		if !ok || d.TotalBytes == 0 {
-			continue
+		// Keep healthy and unmeasured roots as boundaries. A nested mount
+		// must not inherit its parent's pressure. The planner shares the
+		// budget across all roots with the same device ID.
+		dp := store.DiskPressure{RootDir: clean}
+		if d, ok := usageFn(clean); ok && d.TotalBytes > 0 {
+			dp.DeviceID = d.DeviceID
+			dp.BytesToFree = computeBytesToFree(d, settings.MinFreeBytes, settings.MinFreePercent)
+			needsSpace = needsSpace || dp.BytesToFree > 0
 		}
-		devKey := d.DeviceID
-		if devKey == "" {
-			devKey = "path:" + clean
-		}
-		if g, exists := byDev[devKey]; exists {
-			g.roots = append(g.roots, clean)
-		} else {
-			g = &deviceGroup{
-				id:    devKey,
-				disk:  d,
-				roots: []string{clean},
-			}
-			byDev[devKey] = g
-			groups = append(groups, g)
-		}
+		pressures = append(pressures, dp)
 	}
-
-	if len(groups) == 0 {
+	if !needsSpace {
 		return nil
-	}
-	if len(groups) == 1 {
-		if need := computeBytesToFree(groups[0].disk, settings.MinFreeBytes, settings.MinFreePercent); need > 0 {
-			return []store.DiskPressure{{RootDir: "", DeviceID: groups[0].id, BytesToFree: need}}
-		}
-		return nil
-	}
-
-	var pressures []store.DiskPressure
-	for _, g := range groups {
-		need := computeBytesToFree(g.disk, settings.MinFreeBytes, settings.MinFreePercent)
-		if need <= 0 {
-			continue
-		}
-		for _, r := range g.roots {
-			pressures = append(pressures, store.DiskPressure{
-				RootDir:     r,
-				DeviceID:    g.id,
-				BytesToFree: need,
-			})
-		}
 	}
 	return pressures
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,13 +107,13 @@ func TestBuildDiskPressuresSharedDeviceIDMultiRoot(t *testing.T) {
 		DefaultRetentionDays: 14,
 	}
 	pressures := buildDiskPressuresWithUsage([]string{rootDev1Empty, rootDev1Pop, rootDev2}, settings, usageFn)
-	if len(pressures) != 2 {
-		t.Fatalf("expected 2 pressure entries for dev-1 roots (and 0 for healthy dev-2), got %+v", pressures)
+	want := []store.DiskPressure{
+		{RootDir: rootDev1Empty, DeviceID: "dev-1", BytesToFree: 700},
+		{RootDir: rootDev1Pop, DeviceID: "dev-1", BytesToFree: 700},
+		{RootDir: rootDev2, DeviceID: "dev-2"},
 	}
-	for _, p := range pressures {
-		if p.DeviceID != "dev-1" || p.BytesToFree != 700 {
-			t.Fatalf("unexpected pressure entry: %+v", p)
-		}
+	if !slices.Equal(pressures, want) {
+		t.Fatalf("pressures=%+v, want %+v", pressures, want)
 	}
 
 	// Case 1: Empty + populated root on dev-1 frees full 700 bytes from populated root (segA + segB = 800 >= 700),
@@ -145,5 +146,64 @@ func TestBuildDiskPressuresSharedDeviceIDMultiRoot(t *testing.T) {
 	}
 	if len(evict2) != 1 || evict2[0].ID != segEmptyOld.ID {
 		t.Fatalf("expected ONLY segEmptyOld (800B >= 700B shared dev-1 budget) evicted without 2x over-eviction, got %+v (segC=%s segDev2=%s)", evict2, segC.ID, segDev2.ID)
+	}
+}
+
+func TestDiskPressureAfterStorageMove(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "owl.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	current := filepath.Join(dir, "current")
+	previous := filepath.Join(dir, "previous")
+	nested := filepath.Join(current, "archive")
+	cam, err := st.CreateCamera(ctx, store.CameraInput{Name: "Porch", StoragePath: previous})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	add := func(root string, age time.Duration) store.Recording {
+		t.Helper()
+		rec, err := st.CreateRecordingSegment(ctx, store.Recording{
+			CameraID: cam.ID, Status: store.RecordingCompleted, SizeBytes: 800,
+			Path: filepath.Join(root, cam.ID, "2026-12-01", "seg.mp4"), StartedAt: now.Add(-age),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	oldest := add(previous, 3*time.Hour)
+	add(nested, 2*time.Hour)
+	if _, err := st.UpdateCamera(ctx, cam.ID, store.CameraUpdate{StoragePath: &current}); err != nil {
+		t.Fatal(err)
+	}
+	newest := add(current, time.Hour)
+	roots, err := st.ListRecordingStorageRoots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, known := range []bool{true, false} {
+		usage := func(path string) (telemetry.DiskMetrics, bool) {
+			if path == current {
+				return telemetry.DiskMetrics{DeviceID: "full", TotalBytes: 10000, FreeBytes: 300}, true
+			}
+			return telemetry.DiskMetrics{DeviceID: "archive", TotalBytes: 10000, FreeBytes: 9000}, known
+		}
+		pressures := buildDiskPressuresWithUsage(roots, store.SystemSettings{MinFreeBytes: 1000}, usage)
+		selected, err := st.SelectRecordingsForRetentionPlan(ctx, store.RetentionPlanInput{
+			Now: now, DiskPressures: pressures, GlobalRecordingsDir: current,
+		})
+		if err != nil || len(selected) != 1 || selected[0].ID != newest.ID {
+			t.Fatalf("archive usage known=%t: expected only current segment, got %+v, err=%v", known, selected, err)
+		}
+	}
+	selected, err := st.SelectRecordingsForRetention(ctx, now, 0, 0, 700)
+	if err != nil || len(selected) != 1 || selected[0].ID != oldest.ID {
+		t.Fatalf("explicit global pressure should select oldest segment, got %+v, err=%v", selected, err)
 	}
 }

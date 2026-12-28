@@ -480,6 +480,7 @@ func (s *Store) ListRecordingStorageRoots(ctx context.Context) ([]string, error)
 // DiskPressure describes how many bytes should be freed on a specific storage root.
 // Multiple entries sharing the same non-empty DeviceID draw from one shared
 // filesystem byte budget while preserving longest-RootDir prefix matching.
+// A zero budget protects nested roots. An empty RootDir applies to unmatched paths.
 type DiskPressure struct {
 	RootDir     string
 	DeviceID    string
@@ -507,10 +508,10 @@ func normalizeDiskPressures(raw []DiskPressure) []DiskPressure {
 	byRoot := make(map[string]int, len(raw))
 	out := make([]DiskPressure, 0, len(raw))
 	for _, dp := range raw {
-		if dp.BytesToFree <= 0 {
+		root := strings.TrimSpace(dp.RootDir)
+		if dp.BytesToFree < 0 || (dp.BytesToFree == 0 && root == "") {
 			continue
 		}
-		root := strings.TrimSpace(dp.RootDir)
 		if root != "" {
 			root = filepath.Clean(root)
 		}
@@ -546,10 +547,15 @@ func bestRootMatch(candidatePath string, pressures []DiskPressure) int {
 }
 
 func matchDiskPressureIndex(recPath, effectiveDir string, pressures []DiskPressure) int {
-	if idx := bestRootMatch(recPath, pressures); idx >= 0 {
-		return idx
+	if len(pressures) == 0 {
+		return -1
 	}
-	if idx := bestRootMatch(effectiveDir, pressures); idx >= 0 {
+	// Only a bare filename lacks location information. A segment with a
+	// directory can predate a change to the camera's storage path.
+	if filepath.Base(recPath) == recPath {
+		recPath = filepath.Join(effectiveDir, recPath)
+	}
+	if idx := bestRootMatch(recPath, pressures); idx >= 0 {
 		return idx
 	}
 	for i, dp := range pressures {
