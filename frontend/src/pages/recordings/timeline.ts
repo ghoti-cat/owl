@@ -36,6 +36,10 @@ export function useTimelineView(dayStartMs: number, playheadMs: number | null = 
   return { dayStartMs, view, setView, windowStartMs, windowEndMs: windowStartMs + view.windowMs };
 }
 
+export function isPlayableRecording(seg: RecordingSegment) {
+  return seg.status === 'recording' || seg.status === 'completed';
+}
+
 export function segmentRange(seg: RecordingSegment) {
   const startMs = Date.parse(seg.started_at);
   const mediaEnd = startMs + seg.duration_ms;

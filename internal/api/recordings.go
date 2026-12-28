@@ -237,7 +237,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, _ authId
 
 // PruneStorage enforces age retention, per-camera & global max_storage_bytes,
 // and multi-disk free-space thresholds (min_free_bytes / min_free_percent) by
-// deleting eligible non-active recording segments, cascading deletion of their
+// deleting eligible finalized recording segments, cascading deletion of their
 // associated events and event screenshots, and cleaning expired orphan events.
 func (s *Server) PruneStorage(ctx context.Context) (deletedSegments int, reclaimedBytes int64, err error) {
 	settings, err := s.getEffectiveSettings(ctx)
@@ -418,6 +418,9 @@ func (s *Server) handleStreamRecording(w http.ResponseWriter, r *http.Request) e
 	rec, err := s.store.GetRecording(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return err
+	}
+	if rec.Status == store.RecordingRecoveryPending {
+		return fmt.Errorf("%w: recording recovery is pending", store.ErrConflict)
 	}
 	safePath, err := s.resolveRecordingPath(r.Context(), rec)
 	if err != nil {

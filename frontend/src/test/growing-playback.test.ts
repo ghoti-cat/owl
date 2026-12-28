@@ -139,6 +139,19 @@ describe('growing recording playback', () => {
     player.dispose();
   });
 
+  it('refreshes the catalog when a growing recording starts awaiting recovery', async () => {
+    const player = startPlayer();
+    await vi.advanceTimersByTimeAsync(0);
+    await player.updateEnd();
+    player.recording.status = 'recovery_pending';
+    player.recording.size_bytes = 15;
+    await player.updateEnd();
+    expect(player.onComplete).toHaveBeenCalledOnce();
+    expect(player.ranges).toEqual(['bytes=0-2', 'bytes=8-11']);
+    expect(player.onFallback).not.toHaveBeenCalled();
+    player.dispose();
+  });
+
   it('aborts pending work, cancels polling and ignores late buffer events on disposal', async () => {
     const player = startPlayer();
     await vi.advanceTimersByTimeAsync(0);

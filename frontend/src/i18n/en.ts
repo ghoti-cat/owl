@@ -266,6 +266,7 @@ export const enMessages = {
   'recordings.status.recording': 'Recording',
   'recordings.status.completed': 'Completed',
   'recordings.status.corrupted': 'Corrupted',
+  'recordings.status.recovery_pending': 'Awaiting recovery',
   'recordings.backedUp': 'Backed up',
   'recordings.backedUpCount': 'Backed up ({{count}})',
   'recordings.play': 'Play',

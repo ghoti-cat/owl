@@ -29,6 +29,7 @@ import { formatClock, formatDurationMs } from '../utils/format';
 import { formatEventType } from '../utils/labels';
 import {
   DAY_MS,
+  isPlayableRecording,
   MIN_WINDOW_MS,
   type TimelineView,
   type useTimelineView,
@@ -40,6 +41,7 @@ const MINUTE_MS = 60 * 1000;
 const MAJOR_TICK_COUNT = 6;
 const MINOR_SUBDIVISIONS = 5;
 const EVENT_MARKER_COLOR = '#fb923c';
+const RECOVERY_PENDING_COLOR = '#94a3b8';
 
 const ZOOM_PRESETS = [
   { label: '24h', ms: 24 * HOUR_MS },
@@ -93,6 +95,7 @@ interface RecordingTimelineProps {
 }
 
 function segmentColor(seg: RecordingSegment): string {
+  if (seg.status === 'recovery_pending') return RECOVERY_PENDING_COLOR;
   if (seg.status === 'corrupted') return '#fbbf24';
   if (seg.status === 'recording') return '#f87171';
   return seg.trigger === 'event' ? '#38bdf8' : '#00b894';
@@ -406,7 +409,7 @@ function HoverCursorOverlay({ hoverPct, hoverMs }: { hoverPct: number; hoverMs: 
 function trackDotColor(recordings: RecordingSegment[]): string {
   if (recordings.some((seg) => seg.status === 'recording')) return '#ef4444';
   if (recordings.some((seg) => seg.status === 'completed')) return '#00b894';
-  return recordings.length ? '#fbbf24' : '#94a3b8';
+  return recordings.some((seg) => seg.status === 'corrupted') ? '#fbbf24' : '#94a3b8';
 }
 
 function TrackRow({
@@ -448,12 +451,13 @@ function TrackRow({
         const leftPct = ((clampedStart - windowStartMs) / windowMs) * 100;
         const widthPct = ((clampedEnd - clampedStart) / windowMs) * 100;
         const isSelected = selectedRecordingIds.has(seg.id);
+        const playable = isPlayableRecording(seg);
         const startClock = formatClock(seg.started_at);
-        const durationLabel = seg.duration_ms
-          ? formatDurationMs(seg.duration_ms)
-          : t(`recordings.status.${seg.status}`);
+        const status = t(`recordings.status.${seg.status}`);
+        const durationLabel =
+          playable && seg.duration_ms ? formatDurationMs(seg.duration_ms) : status;
         let segOpacity = 0.9;
-        if (seg.status === 'corrupted') {
+        if (!playable) {
           segOpacity = 0.72;
         } else if (isSelected) {
           segOpacity = 1;
@@ -464,10 +468,12 @@ function TrackRow({
             <Box
               component="button"
               type="button"
-              aria-label={`${t('recordings.play')} ${startClock}`}
+              aria-label={`${playable ? t('recordings.play') : status} ${startClock}`}
+              aria-disabled={!playable}
+              onPointerDown={playable ? undefined : (event) => event.stopPropagation()}
               onClick={(event) => {
                 event.stopPropagation();
-                if (seg.status === 'corrupted') return;
+                if (!playable) return;
                 const rect = event.currentTarget.getBoundingClientRect();
                 const ratio =
                   rect.width > 0
@@ -494,7 +500,7 @@ function TrackRow({
                     ? `${activeEdgePulse} 1.8s ease-in-out infinite`
                     : 'none',
                 opacity: segOpacity,
-                cursor: seg.status === 'corrupted' ? 'not-allowed' : 'pointer',
+                cursor: playable ? 'pointer' : 'not-allowed',
                 p: 0,
                 transition: 'opacity 120ms ease, filter 120ms ease',
                 '&:hover': { opacity: 1, filter: 'brightness(1.08)' },
@@ -733,6 +739,14 @@ export function RecordingTimeline({
             <LegendDotItem color="#38bdf8" label={t('recordings.legend.event')} />
             <LegendDotItem color="#f87171" label={t('recordings.legend.recording')} />
             <LegendDotItem color="#fbbf24" label={t('recordings.legend.corrupted')} />
+            {tracks.some((tr) =>
+              tr.recordings.some((seg) => seg.status === 'recovery_pending'),
+            ) && (
+              <LegendDotItem
+                color={RECOVERY_PENDING_COLOR}
+                label={t('recordings.status.recovery_pending')}
+              />
+            )}
             <LegendDotItem
               shape="diamond"
               color={EVENT_MARKER_COLOR}

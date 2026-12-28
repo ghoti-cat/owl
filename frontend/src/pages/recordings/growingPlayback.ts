@@ -1,5 +1,6 @@
 import { api } from '../../api/client';
 import type { RecordingSegment } from '../../api/types';
+import { isPlayableRecording } from './timeline';
 
 interface GrowingPlaybackOptions {
   id: string;
@@ -29,6 +30,14 @@ export function startGrowingPlayback(video: HTMLVideoElement, options: GrowingPl
     onFallback();
   }
 
+  function canContinue(rec: RecordingSegment) {
+    if (signal.aborted) return false;
+    if (isPlayableRecording(rec)) return true;
+    controller.abort();
+    onComplete();
+    return false;
+  }
+
   async function read(start: number, end: number) {
     const response = await fetch(options.getUrl(), {
       headers: { Range: `bytes=${start}-${end - 1}` },
@@ -43,7 +52,7 @@ export function startGrowingPlayback(video: HTMLVideoElement, options: GrowingPl
 
   async function open() {
     let rec = await api.getRecording(id, Math.floor(startSec * 1000), signal);
-    if (signal.aborted) return;
+    if (!canContinue(rec)) return;
     const { playback } = rec;
     if (!playback) return fallback();
     const mime = `video/mp4; codecs="${playback.mime_codec}"`;
@@ -78,7 +87,7 @@ export function startGrowingPlayback(video: HTMLVideoElement, options: GrowingPl
       }
       if (offset >= rec.size_bytes) {
         rec = await api.getRecording(id, undefined, signal);
-        if (signal.aborted) return;
+        if (!canContinue(rec)) return;
         onProgress(rec);
         if (offset >= rec.size_bytes) {
           timer = window.setTimeout(next, rec.status === 'recording' ? 750 : 0);

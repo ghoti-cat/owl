@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -183,6 +184,98 @@ func buildTestFMP4Fragment(spec testFragSpec) []byte {
 		mdat = makeMP4Box("mdat", payload)
 	}
 	return append(moof, mdat...)
+}
+
+type faultingFMP4Reader struct {
+	*bytes.Reader
+	failAt int64
+}
+
+func (r faultingFMP4Reader) ReadAt(buf []byte, offset int64) (int, error) {
+	if offset == r.failAt {
+		return 0, syscall.EIO
+	}
+	return r.Reader.ReadAt(buf, offset)
+}
+
+func TestScanFMP4PropagatesReadErrors(t *testing.T) {
+	first := append(buildTestFMP4Init(), buildTestFMP4Fragment(testFragSpec{
+		seq: 1, trackID: 1, sampleDurations: []uint32{90000},
+	})...)
+	second := buildTestFMP4Fragment(testFragSpec{
+		seq: 2, trackID: 1, baseDecodeTime: 90000, sampleDurations: []uint32{90000}, mdat64: true,
+	})
+	data := bytes.Join([][]byte{first, second}, nil)
+	for name, offset := range map[string]int{
+		"first header":        0,
+		"second moof":         len(first),
+		"nested trun payload": len(first) + bytes.Index(second, []byte("trun")) + 4,
+		"extended mdat size":  len(first) + bytes.Index(second, []byte("mdat")) + 4,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := faultingFMP4Reader{Reader: bytes.NewReader(data), failAt: int64(offset)}
+			if _, err := scanFMP4Boxes(r, int64(len(data))); !errors.Is(err, syscall.EIO) {
+				t.Fatalf("expected read error at %d, got %v", offset, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryRetriesUnavailableRecording(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	cam, err := st.CreateCamera(ctx, CameraInput{Name: "Porch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	unavailable := filepath.Join(dir, "unmounted", "offline.mp4")
+	data := append(buildTestFMP4Init(), buildTestFMP4Fragment(testFragSpec{
+		seq: 1, trackID: 1, sampleDurations: []uint32{90000},
+	})...)
+	available := filepath.Join(dir, "online.mp4")
+	if err := os.WriteFile(available, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{unavailable, available} {
+		if _, err := st.CreateRecordingSegment(ctx, Recording{
+			ID: filepath.Base(path), CameraID: cam.ID, Path: path,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkRecovery := func(want string, count int) {
+		t.Helper()
+		recovered, corrupted, err := st.RecoverInterruptedRecordings(ctx)
+		if err != nil || recovered != count || corrupted != 0 {
+			t.Fatalf("recovered=%d corrupted=%d err=%v", recovered, corrupted, err)
+		}
+		rec, err := st.GetRecording(ctx, filepath.Base(unavailable))
+		if err != nil || rec.Status != want {
+			t.Fatalf("status=%s want=%s err=%v", rec.Status, want, err)
+		}
+	}
+	checkRecovery(RecordingRecoveryPending, 1)
+	event, err := st.CreateEvent(ctx, Event{CameraID: cam.ID, Type: "motion"})
+	if err != nil || event.RecordingID != "" {
+		t.Fatalf("event linked during deferred recovery: %+v, err=%v", event, err)
+	}
+	if err := os.Mkdir(filepath.Dir(unavailable), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink loop deterministically fails stat even when the test runs as root.
+	if err := os.Symlink(unavailable, unavailable); err != nil {
+		t.Fatal(err)
+	}
+	checkRecovery(RecordingRecoveryPending, 0)
+	if err := os.Remove(unavailable); err != nil {
+		t.Fatal(err)
+	}
+	checkRecovery(RecordingRecoveryPending, 0)
+	if err := os.WriteFile(unavailable, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkRecovery(RecordingCompleted, 1)
 }
 
 func TestInspectAndRepairFMP4(t *testing.T) {

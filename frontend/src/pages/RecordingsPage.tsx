@@ -58,7 +58,12 @@ import {
   RecordingCameraSelector,
   type RecordingSyncMode,
 } from './recordings/RecordingCameraSelector';
-import { segmentRange, useTimelineView, visibleSegmentRange } from './recordings/timeline';
+import {
+  isPlayableRecording,
+  segmentRange,
+  useTimelineView,
+  visibleSegmentRange,
+} from './recordings/timeline';
 import { useRecordingPlayback } from './recordings/useRecordingPlayback';
 import { RecordingSyncPlayer } from './RecordingSyncPlayer';
 import { RecordingTimeline, type TimelineTrack } from './RecordingTimeline';
@@ -72,6 +77,7 @@ const STATUS_COLORS: Record<RecordingStatus, ChipProps['color']> = {
   recording: 'error',
   completed: 'success',
   corrupted: 'warning',
+  recovery_pending: 'default',
 };
 
 function pickInitialPlayheadMs(
@@ -81,7 +87,7 @@ function pickInitialPlayheadMs(
 ): number | null {
   const at = Date.parse(pendingAtIso);
   if (pendingRecId) {
-    const found = recordings.find((r) => r.id === pendingRecId && r.status !== 'corrupted');
+    const found = recordings.find((r) => r.id === pendingRecId && isPlayableRecording(r));
     if (found) {
       // The triggering event can precede the first recorded keyframe.
       const start = Date.parse(found.started_at);
@@ -89,7 +95,7 @@ function pickInitialPlayheadMs(
     }
   }
   if (Number.isFinite(at)) return at;
-  const playable = recordings.filter((r) => r.status !== 'corrupted');
+  const playable = recordings.filter(isPlayableRecording);
   const latest = playable[playable.length - 1];
   if (!latest) return null;
   const parsed = Date.parse(latest.started_at);
@@ -125,7 +131,7 @@ function SegmentActions({
   onDelete: (seg: RecordingSegment) => void;
 }) {
   const { t } = useI18n();
-  const isCorrupted = segment.status === 'corrupted';
+  const playable = isPlayableRecording(segment);
   const btnSx = touchFriendly ? { minHeight: 40, flex: '1 1 auto' } : undefined;
 
   return (
@@ -134,7 +140,7 @@ function SegmentActions({
         size="small"
         variant={isSelected ? 'contained' : 'outlined'}
         startIcon={<PlayArrowIcon fontSize="small" />}
-        disabled={isCorrupted}
+        disabled={!playable}
         sx={btnSx}
         onClick={() => {
           const start = Date.parse(segment.started_at);
@@ -148,10 +154,10 @@ function SegmentActions({
       <Button
         size="small"
         variant="outlined"
-        component={isCorrupted ? 'button' : 'a'}
-        href={isCorrupted ? undefined : buildRecordingStreamUrl(segment.id, streamToken, true)}
-        download={isCorrupted ? undefined : true}
-        disabled={isCorrupted}
+        component={playable ? 'a' : 'button'}
+        href={playable ? buildRecordingStreamUrl(segment.id, streamToken, true) : undefined}
+        download={playable || undefined}
+        disabled={!playable}
         startIcon={<DownloadIcon fontSize="small" />}
         sx={btnSx}
       >
@@ -163,7 +169,7 @@ function SegmentActions({
           color="error"
           variant="outlined"
           startIcon={<DeleteOutlineIcon fontSize="small" />}
-          disabled={segment.status === 'recording'}
+          disabled={segment.status === 'recording' || segment.status === 'recovery_pending'}
           sx={btnSx}
           onClick={() => onDelete(segment)}
         >

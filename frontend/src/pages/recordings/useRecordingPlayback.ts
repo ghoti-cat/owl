@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import type { RecordingSegment } from '../../api/types';
 import { useViewPreferences } from '../../utils/useViewPreferences';
 import type { TimelineTrack } from '../RecordingTimeline';
-import { segmentRange } from './timeline';
+import { isPlayableRecording, segmentRange } from './timeline';
 
 export const PLAYBACK_SPEEDS = [0.5, 1, 1.5, 2, 4, 8] as const;
 
@@ -24,7 +24,7 @@ export interface SyncCameraSlot {
 }
 
 function covers(seg: RecordingSegment, time: number) {
-  if (seg.status === 'corrupted') return false;
+  if (!isPlayableRecording(seg)) return false;
   const { startMs, endMs } = segmentRange(seg);
   return startMs <= time && time < endMs;
 }
@@ -107,6 +107,7 @@ export function useRecordingPlayback(source: TimelineTrack[], dayStart: number, 
       const last = recordings.find((r) => r.id === done.id);
       if (
         last?.ended_at &&
+        isPlayableRecording(last) &&
         playheadMs < Date.parse(last.ended_at) &&
         recordings.some((r) => r.started_at === last.ended_at && r.status === 'recording')
       ) {
@@ -141,7 +142,7 @@ export function useRecordingPlayback(source: TimelineTrack[], dayStart: number, 
   }, []);
 
   const seek = (ts: number, seg?: RecordingSegment, play = false) => {
-    if (seg?.status === 'corrupted') return;
+    if (seg && !isPlayableRecording(seg)) return;
     const first = seg ? Date.parse(seg.started_at) : dayStart;
     setPlayheadMs(Math.min(dayEnd - 1, Math.max(dayStart, first, ts)));
     resetPlayback();
@@ -151,7 +152,7 @@ export function useRecordingPlayback(source: TimelineTrack[], dayStart: number, 
   const nextStart = (time: number) => {
     const next = recordings.find(
       (r) =>
-        r.status !== 'corrupted' &&
+        isPlayableRecording(r) &&
         !failed.has(r.id) &&
         Date.parse(r.started_at) >= time &&
         Date.parse(r.started_at) < dayEnd,

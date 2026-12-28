@@ -1,9 +1,48 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestUnfinishedSegmentsSurviveDeletionAndRetention(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	cam, err := st.CreateCamera(ctx, CameraInput{Name: "Porch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	start := now.Add(-48 * time.Hour)
+	for _, status := range []string{RecordingActive, RecordingRecoveryPending} {
+		rec, err := st.CreateRecordingSegment(ctx, Recording{
+			CameraID: cam.ID, Status: status, Path: status + ".mp4", StartedAt: start, SizeBytes: 1000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DeleteRecording(ctx, rec.ID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete %s: %v", status, err)
+		}
+		if _, _, _, err := st.EvictRecordingWithEvents(ctx, rec.ID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("evict %s: %v", status, err)
+		}
+	}
+	selected, err := st.SelectRecordingsForRetention(ctx, now, 1, 50, 500)
+	if err != nil || len(selected) != 0 {
+		t.Fatalf("unfinished segments selected: %+v, err=%v", selected, err)
+	}
+	_, count, err := st.ListRecordings(ctx, RecordingFilter{From: &start})
+	if err != nil || count != 2 {
+		t.Fatalf("expected both segments at start, got %d, err=%v", count, err)
+	}
+	rows, _, err := st.ListRecordings(ctx, RecordingFilter{From: new(start.Add(time.Hour))})
+	if err != nil || len(rows) != 1 || rows[0].Status != RecordingActive {
+		t.Fatalf("expected only active segment to extend through now: %+v, err=%v", rows, err)
+	}
+}
 
 func TestEventRecordingLinksOnEitherSideOfFirstKeyframe(t *testing.T) {
 	ctx := t.Context()

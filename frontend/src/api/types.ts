@@ -404,7 +404,7 @@ export interface CameraPreset {
   name: string;
 }
 
-export type RecordingStatus = 'recording' | 'completed' | 'corrupted';
+export type RecordingStatus = 'recording' | 'completed' | 'corrupted' | 'recovery_pending';
 export type RecordingTrigger = 'continuous' | 'event';
 
 export interface RecordingSegment {

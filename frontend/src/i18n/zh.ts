@@ -265,6 +265,7 @@ export const zhMessages: Record<TranslationKey, string> = {
   'recordings.status.recording': '录制中',
   'recordings.status.completed': '已归档',
   'recordings.status.corrupted': '已损坏',
+  'recordings.status.recovery_pending': '等待恢复',
   'recordings.backedUp': '已异地备份',
   'recordings.backedUpCount': '已备份（{{count}}处）',
   'recordings.play': '播放',

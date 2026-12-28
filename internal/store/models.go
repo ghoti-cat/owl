@@ -73,9 +73,10 @@ const EventRecordingHold = 2 * time.Minute
 
 // Recording lifecycle statuses.
 const (
-	RecordingActive    = "recording"
-	RecordingCompleted = "completed"
-	RecordingCorrupted = "corrupted"
+	RecordingActive          = "recording"
+	RecordingRecoveryPending = "recovery_pending"
+	RecordingCompleted       = "completed"
+	RecordingCorrupted       = "corrupted"
 )
 
 // Event sources.

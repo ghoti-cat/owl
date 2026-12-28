@@ -189,6 +189,28 @@ describe('recording day boundaries, pagination and event markers', () => {
     });
   }
 
+  it('keeps a segment awaiting recovery visible while selecting the latest playable clip', async () => {
+    const ready = recording('ready', midnight, 60_000);
+    const pending = recording('pending', midnight + 60_000, 60_000);
+    pending.status = 'recovery_pending';
+    mockDayRecordings([ready, pending]);
+    renderWithProviders(<RecordingsPage />, '/recordings?date=2026-12-09&recording_id=pending');
+
+    const row = within(await screen.findByRole('row', { name: /Awaiting recovery/ }));
+    for (const name of ['Play', 'Download', 'Delete']) {
+      expect(row.getByRole('button', { name })).toBeDisabled();
+    }
+    const tile = screen.getByTestId('sync-player-tile-cam-1');
+    expect(tile.querySelector('video')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/ready/stream'),
+    );
+    const bar = screen.getByRole('button', { name: 'Awaiting recovery 00:01:00' });
+    expect(bar).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(bar);
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('00:00:00');
+  });
+
   it('limits a delayed file close to 05:09:12–05:14:39 on the day view, list and player', async () => {
     const start = new Date(2026, 11, 9, 5, 9, 12).getTime();
     const clip = recording('disconnected', start, 327_000);

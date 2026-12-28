@@ -177,6 +177,40 @@ func TestEventRecordingStartsBeforeSnapshotCompletes(t *testing.T) {
 	}
 }
 
+func TestPendingRecordingRecoveryBlocksPlaybackAndDeletion(t *testing.T) {
+	ctx := t.Context()
+	env := newTestEnv(t, nil, api.Options{})
+	cam, err := env.store.CreateCamera(ctx, store.CameraInput{Name: "Porch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(env.cfg.Storage.RecordingsDir, "pending.mp4")
+	if err := os.WriteFile(video, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.store.CreateRecordingSegment(ctx, store.Recording{
+		CameraID: cam.ID, Path: video, Status: store.RecordingRecoveryPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/recordings/" + rec.ID
+	for _, suffix := range []string{"/stream", "/stream?download=true"} {
+		resp := env.doJSON(http.MethodGet, path+suffix, nil, env.adminHeaders())
+		assertErrorCode(t, resp, http.StatusConflict, "conflict")
+	}
+	resp := env.doJSON(http.MethodDelete, path, nil, env.adminHeaders())
+	assertErrorCode(t, resp, http.StatusConflict, "conflict")
+	resp = env.doJSON(http.MethodGet, path+"?at_ms=0", nil, env.adminHeaders())
+	detail := decodeBody[recordingDetail](t, resp)
+	if detail.Status != store.RecordingRecoveryPending || detail.Playback != nil {
+		t.Fatalf("expected pending metadata with no playback: %+v", detail)
+	}
+	if data, err := os.ReadFile(video); err != nil || string(data) != "incomplete" {
+		t.Fatalf("pending file changed: %q, err=%v", data, err)
+	}
+}
+
 func TestDeleteRecordingRequiresFinalization(t *testing.T) {
 	ctx := t.Context()
 	env := newTestEnv(t, nil, api.Options{})

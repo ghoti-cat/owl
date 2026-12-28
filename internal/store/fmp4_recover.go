@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,6 +41,28 @@ type boxHeader struct {
 
 func (h boxHeader) payloadStart() int64 { return h.offset + h.headerSize }
 func (h boxHeader) end() int64          { return h.offset + h.size }
+
+// Box parsers stop on malformed data. Remember any read failure, even inside
+// optional metadata, so an incomplete scan can never authorize a repair.
+type fmp4Reader struct {
+	io.ReaderAt
+	err error
+}
+
+func (r *fmp4Reader) ReadAt(dst []byte, off int64) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.ReaderAt.ReadAt(dst, off)
+	if n == len(dst) && (err == nil || errors.Is(err, io.EOF)) {
+		return n, nil
+	}
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	r.err = fmt.Errorf("read fMP4 at offset %d: %w", off, err)
+	return n, r.err
+}
 
 func readBoxHeader(r io.ReaderAt, offset, limit int64) (boxHeader, bool) {
 	if offset < 0 || limit-offset < 8 {
@@ -497,7 +520,8 @@ func (s *fmp4ScanState) durationMS() int64 {
 	return ticksToMillis(spanTicks, s.moov.videoTimescale)
 }
 
-func scanFMP4Boxes(r io.ReaderAt, fileSize int64) fmp4ScanState {
+func scanFMP4Boxes(src io.ReaderAt, fileSize int64) (fmp4ScanState, error) {
+	r := &fmp4Reader{ReaderAt: src}
 	st := fmp4ScanState{
 		moov: moovInfo{videoTrackID: 1, videoTimescale: defaultFMP4VideoTimescale},
 	}
@@ -522,7 +546,7 @@ func scanFMP4Boxes(r io.ReaderAt, fileSize int64) fmp4ScanState {
 			st.pendingMoof = nil
 		case boxMoof:
 			if !st.seenFtyp || !st.seenMoov {
-				return st
+				return st, r.err
 			}
 			trexDef := st.moov.tracks[st.moov.videoTrackID].defaultSampleDuration
 			timing := parseMoofVideoTiming(r, box.payloadStart(), box.end(), st.moov.videoTrackID, trexDef)
@@ -540,7 +564,7 @@ func scanFMP4Boxes(r io.ReaderAt, fileSize int64) fmp4ScanState {
 
 		offset = box.end()
 	}
-	return st
+	return st, r.err
 }
 
 // inspectAndRepairFMP4 walks top-level ISO BMFF boxes in path, computes exact
@@ -565,9 +589,9 @@ func inspectAndRepairFMP4(path string) (repairedSize, durationMS int64, validFra
 		return 0, 0, 0, nil
 	}
 
-	st := scanFMP4Boxes(f, fileSize)
-	if closeErr := f.Close(); closeErr != nil {
-		return 0, 0, 0, closeErr
+	st, scanErr := scanFMP4Boxes(f, fileSize)
+	if err := errors.Join(scanErr, f.Close()); err != nil {
+		return 0, 0, 0, err
 	}
 	if st.validFragments == 0 {
 		return 0, 0, 0, nil

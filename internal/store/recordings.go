@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,7 +58,7 @@ func scanRecording(row interface{ Scan(...any) error }) (Recording, error) {
 
 func isValidRecordingStatus(status string) bool {
 	switch status {
-	case RecordingActive, RecordingCompleted, RecordingCorrupted:
+	case RecordingActive, RecordingRecoveryPending, RecordingCompleted, RecordingCorrupted:
 		return true
 	default:
 		return false
@@ -179,54 +181,65 @@ func (s *Store) FinalizeRecordingSegment(ctx context.Context, id string, endedAt
 type pendingRecording struct {
 	id        string
 	path      string
+	status    string
 	startedAt time.Time
 }
 
 type recoveryOutcome struct {
 	id         string
-	ok         bool
+	status     string
 	endedAt    time.Time
 	durationMS int64
 	sizeBytes  int64
 }
 
-func inspectPendingRecording(p pendingRecording, now time.Time) recoveryOutcome {
-	info, statErr := os.Stat(p.path)
-	if statErr != nil || info.IsDir() {
-		return recoveryOutcome{id: p.id, endedAt: now}
+func inspectPendingRecording(p pendingRecording, now time.Time) (recoveryOutcome, error) {
+	corrupt := recoveryOutcome{id: p.id, status: RecordingCorrupted, endedAt: now}
+	info, err := os.Stat(p.path)
+	// A missing recording directory can indicate an unmounted volume.
+	// Only classify a missing file when its directory is accessible.
+	if errors.Is(err, os.ErrNotExist) && p.status != RecordingRecoveryPending {
+		if dir, statErr := os.Stat(filepath.Dir(p.path)); statErr == nil && dir.IsDir() {
+			return corrupt, nil
+		}
 	}
-	if info.Size() == 0 {
-		_ = os.Remove(p.path)
-		return recoveryOutcome{id: p.id, endedAt: now}
+	if err != nil {
+		return recoveryOutcome{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return recoveryOutcome{}, errors.New("recording is not a regular file")
 	}
 
-	origModTime := info.ModTime().UTC()
-	repairedSize, durationMS, validFragments, repairErr := inspectAndRepairFMP4(p.path)
-	if repairErr == nil && validFragments >= 1 {
-		if durationMS <= 0 {
-			durationMS = max(origModTime.Sub(p.startedAt).Milliseconds(), 0)
-		}
-		return recoveryOutcome{
-			id:         p.id,
-			ok:         true,
-			endedAt:    p.startedAt.Add(time.Duration(durationMS) * time.Millisecond),
-			durationMS: durationMS,
-			sizeBytes:  repairedSize,
-		}
+	repairedSize, durationMS, validFragments, err := inspectAndRepairFMP4(p.path)
+	if err != nil {
+		return recoveryOutcome{}, err
 	}
-	if repairErr == nil && validFragments == 0 {
-		_ = os.Remove(p.path)
+	if validFragments == 0 {
+		if err := os.Remove(p.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return recoveryOutcome{}, err
+		}
+		return corrupt, nil
 	}
-	return recoveryOutcome{id: p.id, endedAt: now}
+	if durationMS <= 0 {
+		durationMS = max(info.ModTime().Sub(p.startedAt).Milliseconds(), 0)
+	}
+	return recoveryOutcome{
+		id:         p.id,
+		status:     RecordingCompleted,
+		endedAt:    p.startedAt.Add(time.Duration(durationMS) * time.Millisecond),
+		durationMS: durationMS,
+		sizeBytes:  repairedSize,
+	}, nil
 }
 
-// RecoverInterruptedRecordings inspects leftover status="recording" rows after
-// a crash or ungraceful shutdown. Files containing at least one complete fMP4
+// RecoverInterruptedRecordings inspects interrupted and pending recordings
+// at startup. Files containing at least one complete fMP4
 // moof+mdat fragment after ftyp+moov are repaired by truncating any torn
 // trailing bytes, marked completed with their repaired byte size and media
 // duration, and enqueued for remote backup. Missing, empty, corrupt, or
 // 0-fragment stub files are removed from disk, marked corrupted, and skipped
-// from remote backup.
+// from remote backup. I/O failures leave that recording pending for the next
+// startup without preventing recovery of other cameras.
 func (s *Store) RecoverInterruptedRecordings(ctx context.Context) (int, int, error) {
 	pending, err := s.listPendingRecordings(ctx)
 	if err != nil || len(pending) == 0 {
@@ -236,32 +249,37 @@ func (s *Store) RecoverInterruptedRecordings(ctx context.Context) (int, int, err
 	now := s.now()
 	outcomes := make([]recoveryOutcome, len(pending))
 	for i, p := range pending {
-		outcomes[i] = inspectPendingRecording(p, now)
+		outcome, err := inspectPendingRecording(p, now)
+		if err != nil {
+			slog.WarnContext(ctx, "deferring interrupted recording recovery", "recording_id", p.id, "error", err)
+			outcome = recoveryOutcome{id: p.id, status: RecordingRecoveryPending}
+		}
+		outcomes[i] = outcome
 	}
 
 	var recovered, corrupted int
 	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, o := range outcomes {
-			if o.ok {
-				if _, err := tx.ExecContext(ctx,
-					`UPDATE recordings SET status = ?, ended_at = ?, duration_ms = ?, size_bytes = ? WHERE id = ?`,
-					RecordingCompleted, toNanos(o.endedAt), o.durationMS, o.sizeBytes, o.id,
-				); err != nil {
+			if o.status == RecordingRecoveryPending {
+				if _, err := tx.ExecContext(ctx, `UPDATE recordings SET status = ? WHERE id = ?`, o.status, o.id); err != nil {
 					return err
 				}
-				if _, err := s.enqueueRecordingBackupsTx(ctx, tx, o.id); err != nil {
-					return err
-				}
-				recovered++
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE recordings SET status = ?, ended_at = ?, duration_ms = 0, size_bytes = 0 WHERE id = ?`,
-				RecordingCorrupted, toNanos(o.endedAt), o.id,
+				`UPDATE recordings SET status = ?, ended_at = ?, duration_ms = ?, size_bytes = ? WHERE id = ?`,
+				o.status, toNanos(o.endedAt), o.durationMS, o.sizeBytes, o.id,
 			); err != nil {
 				return err
 			}
-			corrupted++
+			if o.status == RecordingCorrupted {
+				corrupted++
+				continue
+			}
+			if _, err := s.enqueueRecordingBackupsTx(ctx, tx, o.id); err != nil {
+				return err
+			}
+			recovered++
 		}
 		return nil
 	})
@@ -270,8 +288,8 @@ func (s *Store) RecoverInterruptedRecordings(ctx context.Context) (int, int, err
 
 func (s *Store) listPendingRecordings(ctx context.Context) ([]pendingRecording, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, path, started_at FROM recordings WHERE status = ? ORDER BY started_at ASC`,
-		RecordingActive,
+		`SELECT id, path, status, started_at FROM recordings WHERE status IN (?, ?) ORDER BY started_at ASC`,
+		RecordingActive, RecordingRecoveryPending,
 	)
 	if err != nil {
 		return nil, err
@@ -282,7 +300,7 @@ func (s *Store) listPendingRecordings(ctx context.Context) ([]pendingRecording, 
 	for rows.Next() {
 		var p pendingRecording
 		var started int64
-		if err := rows.Scan(&p.id, &p.path, &started); err != nil {
+		if err := rows.Scan(&p.id, &p.path, &p.status, &started); err != nil {
 			return nil, err
 		}
 		p.startedAt = fromNanos(started)
@@ -328,8 +346,10 @@ func (s *Store) ListRecordings(ctx context.Context, f RecordingFilter) ([]Record
 		return []Recording{}, 0, nil
 	}
 	if hasFrom {
-		conds = append(conds, "COALESCE("+recordingEndSQL+", ?) > ?")
-		args = append(args, toNanos(s.now()), toNanos(*f.From))
+		// A pending recovery has no live progress. Match its known span,
+		// including its start instant when no duration was persisted.
+		conds = append(conds, "COALESCE("+recordingEndSQL+", CASE WHEN r.status = ? THEN r.started_at + MAX(1, r.duration_ms * 1000000) ELSE ? END) > ?")
+		args = append(args, RecordingRecoveryPending, toNanos(s.now()), toNanos(*f.From))
 	}
 	if hasTo {
 		conds = append(conds, "r.started_at < ?")
@@ -383,12 +403,23 @@ func (s *Store) RecordingSummary(ctx context.Context) (RecordingStats, error) {
 	return stats, err
 }
 
-// DeleteRecording deletes a recording catalog row and returns the removed record
+func getDeletableRecording(ctx context.Context, tx *sql.Tx, id string) (Recording, error) {
+	rec, err := getRecording(ctx, tx, id)
+	if err != nil {
+		return Recording{}, err
+	}
+	if rec.Status != RecordingCompleted && rec.Status != RecordingCorrupted {
+		return Recording{}, fmt.Errorf("%w: cannot delete a recording before finalization", ErrConflict)
+	}
+	return rec, nil
+}
+
+// DeleteRecording deletes a finalized recording catalog row and returns the removed record
 // so callers can remove the corresponding segment file from disk.
 func (s *Store) DeleteRecording(ctx context.Context, id string) (Recording, error) {
 	var removed Recording
 	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rec, err := getRecording(ctx, tx, id)
+		rec, err := getDeletableRecording(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -574,8 +605,8 @@ func (s *Store) loadRetentionCandidates(ctx context.Context, globalDir string, p
 		c.retention_days, c.max_storage_bytes, c.storage_path
 	FROM recordings r
 	JOIN cameras c ON c.id = r.camera_id
-	WHERE r.status != ?
-	ORDER BY r.started_at ASC, r.id ASC`, RecordingActive)
+	WHERE r.status IN (?, ?)
+	ORDER BY r.started_at ASC, r.id ASC`, RecordingCompleted, RecordingCorrupted)
 	if err != nil {
 		return nil, err
 	}
@@ -719,7 +750,7 @@ func (p *retentionPlanner) selected() []Recording {
 	return out
 }
 
-// SelectRecordingsForRetentionPlan returns non-active recording segments eligible
+// SelectRecordingsForRetentionPlan returns finalized recording segments eligible
 // for FIFO cleanup across age retention, per-camera max_storage_bytes, global
 // max_storage_bytes, and per-filesystem free-space pressures (deduplicated).
 func (s *Store) SelectRecordingsForRetentionPlan(ctx context.Context, in RetentionPlanInput) ([]Recording, error) {
@@ -744,7 +775,7 @@ func (s *Store) SelectRecordingsForRetentionPlan(ctx context.Context, in Retenti
 	return planner.selected(), nil
 }
 
-// SelectRecordingsForRetention returns non-active recording segments eligible
+// SelectRecordingsForRetention returns finalized recording segments eligible
 // for FIFO cleanup:
 //  1. Segments older than their camera's retention_days (or defaultRetentionDays).
 //  2. Additional oldest segments needed to satisfy maxStorageBytes and diskBytesToFree.
@@ -761,19 +792,16 @@ func (s *Store) SelectRecordingsForRetention(ctx context.Context, now time.Time,
 	})
 }
 
-// EvictRecordingWithEvents atomically removes a non-active recording segment along with all
+// EvictRecordingWithEvents atomically removes a finalized recording segment along with all
 // associated events (linked by recording_id or falling within the segment's time
 // window for that camera), returning the recording, unique event snapshot paths
 // to unlink on disk, and the count of deleted events.
 func (s *Store) EvictRecordingWithEvents(ctx context.Context, recordingID string) (rec Recording, snapshotPaths []string, deletedEvents int, err error) {
 	id := strings.TrimSpace(recordingID)
 	err = s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		got, gErr := getRecording(ctx, tx, id)
+		got, gErr := getDeletableRecording(ctx, tx, id)
 		if gErr != nil {
 			return gErr
-		}
-		if got.Status == RecordingActive {
-			return fmt.Errorf("%w: cannot delete a recording while it is active", ErrConflict)
 		}
 		rec = got
 
