@@ -68,17 +68,19 @@ function initialTargetState(target: BackupTarget | null): TargetFormState {
   };
 }
 
-function buildTargetPayload(form: TargetFormState, isEdit: boolean): BackupTargetUpsertRequest {
-  const payload: BackupTargetUpsertRequest = {
+function buildTargetFields(
+  form: TargetFormState,
+  isEdit: boolean,
+): Omit<BackupTargetUpsertRequest, 'type'> {
+  const payload: Omit<BackupTargetUpsertRequest, 'type'> = {
     name: form.name.trim(),
-    type: form.type,
     enabled: form.enabled,
     endpoint: form.endpoint.trim(),
     prefix: form.prefix.trim(),
   };
 
   if (form.type === 's3') {
-    payload.s3_region = form.s3Region.trim() || undefined;
+    payload.s3_region = isEdit ? form.s3Region.trim() : form.s3Region.trim() || undefined;
     payload.s3_bucket = form.s3Bucket.trim();
     payload.s3_access_key = form.s3AccessKey.trim() || undefined;
     payload.s3_use_path_style = form.s3UsePathStyle;
@@ -102,11 +104,15 @@ export function BackupTargetDialog({ open, target, onClose, onSaved }: BackupTar
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const targetId = target?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     setForm(initialTargetState(target));
     setError(null);
-  }, [open, target]);
+    // Re-initialize only when the dialog opens or switches to a different target ID.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, targetId]);
 
   const updateField = <K extends keyof TargetFormState>(field: K, value: TargetFormState[K]) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -124,10 +130,10 @@ export function BackupTargetDialog({ open, target, onClose, onSaved }: BackupTar
     setSubmitting(true);
     setError(null);
     try {
-      const payload = buildTargetPayload(form, isEdit);
+      const fields = buildTargetFields(form, isEdit);
       const saved = target
-        ? await api.updateBackupTarget(target.id, payload)
-        : await api.createBackupTarget(payload);
+        ? await api.updateBackupTarget(target.id, fields)
+        : await api.createBackupTarget({ ...fields, type: form.type });
       onSaved(saved);
       onClose();
     } catch (err: unknown) {
@@ -151,11 +157,17 @@ export function BackupTargetDialog({ open, target, onClose, onSaved }: BackupTar
     >
       <Tabs
         value={form.type}
-        onChange={(_, next: BackupTargetType) => updateField('type', next)}
+        onChange={(_, next: BackupTargetType) => {
+          if (!isEdit) updateField('type', next);
+        }}
         sx={{ borderBottom: 1, borderColor: 'divider' }}
       >
-        <Tab value="s3" label={t('backup.typeLabel.s3')} />
-        <Tab value="octopus" label={t('backup.typeLabel.octopus')} />
+        <Tab value="s3" label={t('backup.typeLabel.s3')} disabled={isEdit && form.type !== 's3'} />
+        <Tab
+          value="octopus"
+          label={t('backup.typeLabel.octopus')}
+          disabled={isEdit && form.type !== 'octopus'}
+        />
       </Tabs>
 
       <TextField

@@ -841,7 +841,7 @@ func TestBackupTargetsAndQueueLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackupTarget Octopus: %v", err)
 	}
-	if octTarget.Prefix != "owl" || !octTarget.HasSecret {
+	if octTarget.Prefix != "" || !octTarget.HasSecret {
 		t.Fatalf("unexpected Octopus target: %+v", octTarget)
 	}
 
@@ -957,8 +957,20 @@ func TestBackupTargetsAndQueueLifecycle(t *testing.T) {
 	if byType[BackupTypeS3].Job.RemoteKey != "owl-v2/front-door/2026-07-10/20260710T143000Z.mp4" {
 		t.Fatalf("unexpected S3 remote key: %q", byType[BackupTypeS3].Job.RemoteKey)
 	}
-	if byType[BackupTypeOctopus].Job.RemoteKey != "owl/front-door/2026-07-10/20260710T143000Z.mp4" {
+	if byType[BackupTypeOctopus].Job.RemoteKey != "front-door/2026-07-10/20260710T143000Z.mp4" {
 		t.Fatalf("unexpected Octopus remote key: %q", byType[BackupTypeOctopus].Job.RemoteKey)
+	}
+
+	// Clearing an existing prefix must persist "" instead of snapping back to a default.
+	emptyPrefix := ""
+	clearedS3, err := st.UpdateBackupTarget(ctx, s3Target.ID, BackupTargetUpdate{
+		Prefix: &emptyPrefix,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBackupTarget clear prefix: %v", err)
+	}
+	if clearedS3.Prefix != "" {
+		t.Fatalf("expected cleared prefix to stay empty, got %q", clearedS3.Prefix)
 	}
 	if recovered, err := st.RecoverInterruptedBackups(ctx); err != nil || recovered != 2 {
 		t.Fatalf("RecoverInterruptedBackups: got %d err=%v", recovered, err)

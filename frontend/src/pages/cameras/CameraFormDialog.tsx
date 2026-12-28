@@ -1183,6 +1183,8 @@ export function CameraFormDialog({
   const { data: fetchedTargets } = useQuery(fetchTargets);
   const backupTargets = fetchedTargets ?? [];
 
+  const cameraId = camera?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     const initial = initialFormState(camera, prefillDevice);
@@ -1192,7 +1194,9 @@ export function CameraFormDialog({
     setError(null);
     setProbeInfo(null);
     setProbeWarnings([]);
-  }, [open, camera, prefillDevice]);
+    // Re-initialize only when the dialog opens, switches camera ID, or receives a new discovered device.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, cameraId, prefillDevice]);
 
   const updateField: FieldUpdater = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));

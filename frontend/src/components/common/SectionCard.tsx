@@ -28,37 +28,46 @@ export function SectionCard({
   children,
 }: SectionCardProps) {
   const header = (
-    <Stack
-      direction={{ xs: 'column', sm: 'row' }}
-      justifyContent="space-between"
-      alignItems={{ xs: 'flex-start', sm: 'center' }}
-      spacing={1}
-      flexWrap="wrap"
-      useFlexGap
+    <Box
+      sx={{
+        px: 2,
+        py: 1.375,
+        borderBottom: 1,
+        borderColor: 'divider',
+      }}
     >
-      <Box sx={{ minWidth: 0 }}>
-        <Stack direction="row" spacing={1} alignItems="center">
-          {icon}
-          <Typography variant="subtitle1">{title}</Typography>
-        </Stack>
-        {subtitle && (
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
-            {subtitle}
-          </Typography>
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        justifyContent="space-between"
+        alignItems={{ xs: 'flex-start', sm: 'center' }}
+        spacing={1}
+        flexWrap="wrap"
+        useFlexGap
+      >
+        <Box sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            {icon}
+            <Typography variant="subtitle1">{title}</Typography>
+          </Stack>
+          {subtitle && (
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
+              {subtitle}
+            </Typography>
+          )}
+        </Box>
+        {actions && (
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+            {actions}
+          </Stack>
         )}
-      </Box>
-      {actions && (
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          {actions}
-        </Stack>
-      )}
-    </Stack>
+      </Stack>
+    </Box>
   );
 
   if (flush) {
     return (
       <Card data-testid={testId} sx={sx}>
-        <CardContent sx={{ pb: 1.5 }}>{header}</CardContent>
+        {header}
         {children}
       </Card>
     );
@@ -66,10 +75,8 @@ export function SectionCard({
 
   return (
     <Card data-testid={testId} sx={sx}>
-      <CardContent>
-        <Box sx={{ mb: 2 }}>{header}</Box>
-        {children}
-      </CardContent>
+      {header}
+      <CardContent>{children}</CardContent>
     </Card>
   );
 }

@@ -8,6 +8,7 @@ import { CameraFormDialog } from '../pages/cameras/CameraFormDialog';
 import { EventsPage } from '../pages/EventsPage';
 import { LiveWallPage } from '../pages/LiveWallPage';
 import { RecordingsPage } from '../pages/RecordingsPage';
+import { BackupTargetDialog } from '../pages/system/BackupTargetDialog';
 import { SystemPage } from '../pages/SystemPage';
 import { formatTranscodeBadge } from '../utils/labels';
 import { mockLiveSockets } from './liveSockets';
@@ -710,5 +711,63 @@ describe('v2 stream probing, transcoding, AI events, and remote backup UI', () =
     expect(mainInput).toHaveValue('');
     expect(probeBodies).toHaveLength(1);
     expect(probeBodies[0]?.camera_id).toBe('cam-edit-88');
+  });
+
+  it('sends an empty prefix and locks immutable type when editing a backup target', async () => {
+    const patchBodies: Record<string, unknown>[] = [];
+    const existingTarget: BackupTarget = {
+      id: 'bt-edit-1',
+      name: 'NAS S3',
+      type: 's3',
+      enabled: true,
+      endpoint: 'https://192.0.2.50:9000',
+      prefix: 'owl',
+      s3_region: 'us-east-1',
+      s3_bucket: 'nvr-bucket',
+      s3_access_key: 'AKIAEXAMPLE',
+      s3_use_path_style: true,
+      octopus_pool: '',
+      has_secret: true,
+      uploaded_count: 0,
+      uploaded_bytes: 0,
+      created_at: '2026-12-09T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/backup/targets/bt-edit-1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        patchBodies.push(body);
+        return jsonResponse({ ...existingTarget, ...body });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    renderWithProviders(
+      <BackupTargetDialog open target={existingTarget} onClose={onClose} onSaved={onSaved} />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Octopus Tape Archive' })).toBeDisabled();
+    const prefixInput = screen.getByLabelText(/Key Prefix/i);
+    expect(prefixInput).toHaveValue('owl');
+    await user.clear(prefixInput);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+    });
+    expect(patchBodies[0]).toMatchObject({
+      name: 'NAS S3',
+      prefix: '',
+      s3_region: 'us-east-1',
+      s3_bucket: 'nvr-bucket',
+    });
+    expect(patchBodies[0]).not.toHaveProperty('type');
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

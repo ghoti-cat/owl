@@ -79,7 +79,7 @@ export function LoginPage() {
         const isDark = theme.palette.mode === 'dark';
         const gridLine = isDark ? 'rgba(148, 163, 184, 0.045)' : 'rgba(15, 23, 42, 0.035)';
         return {
-          minHeight: '100vh',
+          minHeight: '100dvh',
           bgcolor: 'background.default',
           backgroundImage: `radial-gradient(circle at 50% 0%, ${alpha(
             theme.palette.primary.main,
@@ -120,7 +120,9 @@ export function LoginPage() {
             },
           })}
         >
-          <CardContent sx={{ p: 3.5, '&:last-child': { pb: 3.5 } }}>
+          <CardContent
+            sx={{ p: { xs: 2.5, sm: 3.5 }, '&:last-child': { pb: { xs: 2.5, sm: 3.5 } } }}
+          >
             <Stack spacing={2.5}>
               <Stack direction="row" spacing={1.5} alignItems="center">
                 <Box

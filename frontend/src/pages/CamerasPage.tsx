@@ -301,6 +301,7 @@ function CameraMobileCards({
                     size="small"
                     color={MODE_COLORS[cam.mode] ?? 'default'}
                     label={formatCameraMode(t, cam.mode)}
+                    sx={{ flexShrink: 0 }}
                   />
                 </Stack>
 
@@ -440,7 +441,7 @@ export function CamerasPage() {
           >
             {formatCameraState(t, status.key)}
           </Typography>
-          {transcodeBadge && <MonoBadge value={transcodeBadge} />}
+          {transcodeBadge && <MonoBadge value={transcodeBadge} noWrap />}
         </Stack>
         {summary && (
           <Typography variant="caption" color="text.secondary">
@@ -451,7 +452,7 @@ export function CamerasPage() {
           <Typography
             variant="caption"
             color="error"
-            sx={{ maxWidth: 280 }}
+            sx={{ maxWidth: '100%' }}
             noWrap
             title={rt.last_error}
           >

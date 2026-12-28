@@ -41,9 +41,9 @@ const pulse = keyframes`
 
 const STAGE_ICON_BTN_SX = {
   color: '#f1f5f9',
-  minWidth: { xs: 44, sm: 32 },
-  minHeight: { xs: 44, sm: 32 },
-  '@media (pointer: coarse)': { minWidth: 44, minHeight: 44 },
+  minWidth: { xs: 36, sm: 32 },
+  minHeight: { xs: 36, sm: 32 },
+  '@media (pointer: coarse)': { minWidth: 36, minHeight: 36 },
   '@container (max-width: 280px)': { minWidth: 30, minHeight: 30, p: 0.5 },
   '&:hover': { bgcolor: 'rgba(148, 163, 184, 0.22)' },
 } as const;
@@ -254,24 +254,9 @@ function TileStatusBadges({
   telemetry,
 }: TileStatusBadgesProps) {
   const { t } = useI18n();
-
-  let statusIcon: ReactElement | undefined;
-  if (status.key === 'recording') {
-    statusIcon = (
-      <Box
-        component="span"
-        sx={{
-          width: 8,
-          height: 8,
-          borderRadius: '50%',
-          bgcolor: '#ffffff',
-          animation: `${pulse} 1.4s ease-in-out infinite`,
-        }}
-      />
-    );
-  } else if (status.key === 'privacy') {
-    statusIcon = <ShieldOutlinedIcon sx={{ fontSize: 14 }} />;
-  }
+  const statusLabel = formatCameraState(t, status.key);
+  const statusIcon: ReactElement | undefined =
+    status.key === 'privacy' ? <ShieldOutlinedIcon sx={{ fontSize: 14 }} /> : undefined;
 
   return (
     <Box
@@ -283,39 +268,63 @@ function TileStatusBadges({
         zIndex: 2,
         pointerEvents: 'none',
         display: 'flex',
-        alignItems: 'flex-start',
+        alignItems: 'center',
         justifyContent: 'space-between',
         gap: 0.75,
+        overflow: 'hidden',
         '@container (max-width: 280px)': { top: 6, left: 6, right: 6 },
       }}
     >
-      <Stack
-        direction="row"
-        spacing={0.5}
-        alignItems="center"
-        flexWrap="wrap"
-        useFlexGap
-        sx={{ minWidth: 0, flexShrink: 0 }}
-      >
-        <Chip
-          size="small"
-          color={status.key === 'recording' ? 'error' : status.color}
-          icon={statusIcon}
-          label={formatCameraState(t, status.key).toUpperCase()}
-          sx={{
-            fontWeight: 700,
-            fontSize: '0.68rem',
-            height: 22,
-            backdropFilter: 'blur(6px)',
-            bgcolor:
-              status.key === 'recording' ? 'rgba(220, 38, 38, 0.86)' : 'rgba(10, 14, 20, 0.8)',
-            borderColor:
-              status.key === 'recording'
-                ? 'rgba(248, 113, 113, 0.45)'
-                : 'rgba(148, 163, 184, 0.26)',
-            color: '#f8fafc',
-          }}
-        />
+      <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0, flexShrink: 0 }}>
+        {status.key === 'recording' ? (
+          <Tooltip title={statusLabel}>
+            <Box
+              role="img"
+              aria-label={statusLabel}
+              data-testid="live-recording-indicator"
+              sx={{
+                pointerEvents: 'auto',
+                width: 22,
+                height: 22,
+                borderRadius: '50%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                bgcolor: 'rgba(220, 38, 38, 0.88)',
+                border: '1px solid rgba(248, 113, 113, 0.5)',
+                backdropFilter: 'blur(6px)',
+              }}
+            >
+              <Box
+                component="span"
+                sx={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  bgcolor: '#ffffff',
+                  animation: `${pulse} 1.4s ease-in-out infinite`,
+                }}
+              />
+            </Box>
+          </Tooltip>
+        ) : (
+          <Chip
+            size="small"
+            color={status.color}
+            icon={statusIcon}
+            label={statusLabel.toUpperCase()}
+            sx={{
+              fontWeight: 700,
+              fontSize: '0.68rem',
+              height: 22,
+              backdropFilter: 'blur(6px)',
+              bgcolor: 'rgba(10, 14, 20, 0.8)',
+              borderColor: 'rgba(148, 163, 184, 0.26)',
+              color: '#f8fafc',
+            }}
+          />
+        )}
         {playerMode !== 'idle' && (
           <Chip
             size="small"
@@ -328,7 +337,7 @@ function TileStatusBadges({
               bgcolor: 'rgba(10, 14, 20, 0.78)',
               borderColor: 'rgba(148, 163, 184, 0.24)',
               color: playerMode === 'mse' ? '#5eead4' : '#cbd5e1',
-              '@container (max-width: 260px)': { display: 'none' },
+              '@container (max-width: 300px)': { display: 'none' },
             }}
           />
         )}
@@ -344,7 +353,7 @@ function TileStatusBadges({
               bgcolor: 'rgba(10, 14, 20, 0.78)',
               borderColor: 'rgba(148, 163, 184, 0.24)',
               color: '#cbd5e1',
-              '@container (max-width: 260px)': { display: 'none' },
+              '@container (max-width: 320px)': { display: 'none' },
             }}
           />
         )}
@@ -352,9 +361,10 @@ function TileStatusBadges({
 
       {telemetry && (
         <Box
+          title={telemetry}
           sx={{
             minWidth: 0,
-            maxWidth: '58%',
+            flex: '0 1 auto',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -368,7 +378,8 @@ function TileStatusBadges({
             fontSize: '0.7rem',
             fontFamily: MONO_FONT_FAMILY,
             fontVariantNumeric: 'tabular-nums',
-            '@container (max-width: 280px)': { display: 'none' },
+            '@container (max-width: 380px)': { fontSize: '0.65rem', px: 0.6, py: 0.2 },
+            '@container (max-width: 260px)': { display: 'none' },
           }}
         >
           {telemetry}
@@ -425,28 +436,59 @@ function TileFooter({
         alignItems="center"
         justifyContent="space-between"
         spacing={1}
-        flexWrap="wrap"
-        useFlexGap
+        sx={{
+          '@container (max-width: 440px)': {
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            gap: 0.75,
+          },
+        }}
       >
         <Stack
           direction="row"
           spacing={0.75}
           alignItems="center"
-          sx={{ minWidth: 0, flex: '1 1 120px' }}
+          sx={{
+            minWidth: 0,
+            flex: '1 1 auto',
+            '@container (max-width: 440px)': {
+              width: '100%',
+              justifyContent: 'space-between',
+            },
+          }}
         >
-          <Typography variant="subtitle2" noWrap title={camera.name}>
+          <Typography
+            variant="subtitle2"
+            fontWeight={600}
+            noWrap
+            title={camera.name}
+            sx={{ minWidth: 0 }}
+          >
             {camera.name}
           </Typography>
-          <MonoBadge value={camera.protocol.toUpperCase()} noWrap />
+          <Box
+            component="span"
+            sx={{
+              display: 'inline-flex',
+              flexShrink: 0,
+              '@container (max-width: 240px)': { display: 'none' },
+            }}
+          >
+            <MonoBadge value={camera.protocol.toUpperCase()} noWrap />
+          </Box>
         </Stack>
 
         <Stack
           direction="row"
-          spacing={0.5}
+          spacing={0.75}
           alignItems="center"
-          flexWrap="wrap"
-          useFlexGap
-          sx={{ flexShrink: 0, maxWidth: '100%' }}
+          sx={{
+            flexShrink: 0,
+            '@container (max-width: 440px)': {
+              width: '100%',
+              justifyContent: 'space-between',
+            },
+          }}
         >
           <ToggleButtonGroup
             size="small"
@@ -456,15 +498,17 @@ function TileFooter({
             onChange={(_, next: StreamVariant | null) => {
               if (next) onVariantChange(next);
             }}
+            sx={{ flexShrink: 0 }}
           >
             <ToggleButton
               value="main"
               sx={{
                 py: 0.25,
-                px: 0.75,
-                minHeight: { xs: 36, sm: 28 },
+                px: 0.875,
+                minHeight: { xs: 34, sm: 28 },
                 fontSize: '0.7rem',
-                '@container (max-width: 260px)': { px: 0.5, minHeight: 30, fontSize: '0.68rem' },
+                whiteSpace: 'nowrap',
+                '@container (max-width: 260px)': { px: 0.55, minHeight: 30, fontSize: '0.68rem' },
               }}
             >
               {t('live.stream.main')}
@@ -474,72 +518,80 @@ function TileFooter({
               disabled={!hasSub}
               sx={{
                 py: 0.25,
-                px: 0.75,
-                minHeight: { xs: 36, sm: 28 },
+                px: 0.875,
+                minHeight: { xs: 34, sm: 28 },
                 fontSize: '0.7rem',
-                '@container (max-width: 260px)': { px: 0.5, minHeight: 30, fontSize: '0.68rem' },
+                whiteSpace: 'nowrap',
+                '@container (max-width: 260px)': { px: 0.55, minHeight: 30, fontSize: '0.68rem' },
               }}
             >
               {t('live.stream.sub')}
             </ToggleButton>
           </ToggleButtonGroup>
 
-          {canPromotePrimary && onPromotePrimary && (
-            <Tooltip title={t('live.setPrimary')}>
-              <IconButton
-                size="small"
-                aria-label={`${t('live.setPrimary')} ${camera.name}`}
-                onClick={() => onPromotePrimary(camera.id)}
-                sx={{
-                  minWidth: { xs: 44, sm: 32 },
-                  minHeight: { xs: 44, sm: 32 },
-                  '@container (max-width: 260px)': { minWidth: 30, minHeight: 30 },
-                }}
-              >
-                <OpenInFullIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          )}
-
-          {isAdmin && onCaptureEventSnapshot && (
-            <Tooltip title={t('live.captureEventSnapshotTooltip')}>
-              <span>
+          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
+            {canPromotePrimary && onPromotePrimary && (
+              <Tooltip title={t('live.setPrimary')}>
                 <IconButton
                   size="small"
-                  aria-label={t('live.captureEventSnapshotTooltip')}
-                  disabled={capturingSnapshot}
-                  onClick={() => onCaptureEventSnapshot(camera)}
+                  aria-label={`${t('live.setPrimary')} ${camera.name}`}
+                  onClick={() => onPromotePrimary(camera.id)}
                   sx={{
-                    minWidth: { xs: 44, sm: 32 },
-                    minHeight: { xs: 44, sm: 32 },
+                    minWidth: { xs: 34, sm: 30 },
+                    minHeight: { xs: 34, sm: 30 },
                     '@container (max-width: 260px)': { minWidth: 30, minHeight: 30 },
                   }}
                 >
-                  <AddAPhotoOutlinedIcon fontSize="small" />
+                  <OpenInFullIcon fontSize="small" />
                 </IconButton>
-              </span>
-            </Tooltip>
-          )}
+              </Tooltip>
+            )}
 
-          {!isTileFullscreen && (
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<TuneOutlinedIcon fontSize="small" />}
-              onClick={() => onOpenControl(camera)}
-              sx={{
-                minHeight: { xs: 36, sm: 30 },
-                '@container (max-width: 260px)': {
-                  minHeight: 30,
-                  minWidth: 0,
-                  px: 0.75,
-                  fontSize: '0.72rem',
-                },
-              }}
-            >
-              {t('live.controlButton')}
-            </Button>
-          )}
+            {isAdmin && onCaptureEventSnapshot && (
+              <Tooltip title={t('live.captureEventSnapshotTooltip')}>
+                <span>
+                  <IconButton
+                    size="small"
+                    aria-label={t('live.captureEventSnapshotTooltip')}
+                    disabled={capturingSnapshot}
+                    onClick={() => onCaptureEventSnapshot(camera)}
+                    sx={{
+                      minWidth: { xs: 34, sm: 30 },
+                      minHeight: { xs: 34, sm: 30 },
+                      '@container (max-width: 260px)': { minWidth: 30, minHeight: 30 },
+                    }}
+                  >
+                    <AddAPhotoOutlinedIcon fontSize="small" />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
+
+            {!isTileFullscreen && (
+              <Button
+                size="small"
+                variant="outlined"
+                aria-label={t('live.controlButton')}
+                onClick={() => onOpenControl(camera)}
+                sx={{
+                  minHeight: { xs: 34, sm: 30 },
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  gap: 0.5,
+                  '@container (max-width: 250px)': {
+                    minHeight: 30,
+                    minWidth: 30,
+                    px: 0.75,
+                  },
+                }}
+              >
+                <TuneOutlinedIcon fontSize="small" />
+                <Box component="span" sx={{ '@container (max-width: 250px)': { display: 'none' } }}>
+                  {t('live.controlButton')}
+                </Box>
+              </Button>
+            )}
+          </Stack>
         </Stack>
       </Stack>
     </CardContent>

@@ -77,6 +77,8 @@ function UserFormDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const userId = user?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     setUsername(user?.username ?? '');
@@ -86,7 +88,9 @@ function UserFormDialog({
     setRole(user?.role ?? 'viewer');
     setDisabled(Boolean(user?.disabled));
     setError(null);
-  }, [open, user]);
+    // Re-initialize only when the dialog opens or switches to a different user.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, userId]);
 
   const canSubmit = isEdit
     ? password === '' || password.length >= 8

@@ -19,10 +19,12 @@ function TooltipToggleButton({ tooltip, ...props }: ToggleButtonProps & { toolti
 
 const CONTROL_BTN_SX = {
   height: 28,
-  minWidth: 28,
+  minWidth: { xs: 26, sm: 28 },
   py: 0,
-  px: 0.75,
+  px: { xs: 0.5, sm: 0.75 },
   fontSize: '0.72rem',
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
 } as const;
 
 export function ThemeLangControls() {
@@ -42,7 +44,12 @@ export function ThemeLangControls() {
   };
 
   return (
-    <Stack direction="row" spacing={1} alignItems="center">
+    <Stack
+      direction="row"
+      spacing={{ xs: 0.5, sm: 0.75 }}
+      alignItems="center"
+      sx={{ flexShrink: 0 }}
+    >
       <ToggleButtonGroup
         size="small"
         exclusive
@@ -83,10 +90,18 @@ export function ThemeLangControls() {
         onChange={onLocaleChange}
         aria-label={t('lang.label')}
       >
-        <ToggleButton value="en" aria-label={t('lang.en')} sx={{ ...CONTROL_BTN_SX, px: 0.95 }}>
+        <ToggleButton
+          value="en"
+          aria-label={t('lang.en')}
+          sx={{ ...CONTROL_BTN_SX, px: { xs: 0.75, sm: 0.95 } }}
+        >
           {t('lang.shortEn')}
         </ToggleButton>
-        <ToggleButton value="zh" aria-label={t('lang.zh')} sx={{ ...CONTROL_BTN_SX, px: 0.95 }}>
+        <ToggleButton
+          value="zh"
+          aria-label={t('lang.zh')}
+          sx={{ ...CONTROL_BTN_SX, px: { xs: 0.75, sm: 0.95 } }}
+        >
           {t('lang.shortZh')}
         </ToggleButton>
       </ToggleButtonGroup>

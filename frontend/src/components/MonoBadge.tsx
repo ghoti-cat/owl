@@ -81,7 +81,7 @@ export function MonoBadge({
           lineHeight: 1.4,
           whiteSpace: noWrap ? 'nowrap' : undefined,
           overflowWrap: noWrap ? 'normal' : 'anywhere',
-          wordBreak: noWrap ? 'normal' : 'break-all',
+          wordBreak: noWrap ? 'normal' : 'break-word',
         };
       }}
     >
@@ -90,7 +90,9 @@ export function MonoBadge({
           {prefix}
         </Box>
       )}
-      <span style={{ minWidth: 0 }}>{display ?? value}</span>
+      <span style={{ minWidth: 0, whiteSpace: noWrap ? 'nowrap' : undefined }}>
+        {display ?? value}
+      </span>
       {copyable && <CopyIconButton value={value} />}
     </Box>
   );

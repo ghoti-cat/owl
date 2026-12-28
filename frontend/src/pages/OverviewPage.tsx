@@ -153,7 +153,11 @@ function CameraStatusSection({ cameras }: { cameras: Camera[] }) {
                         <Typography
                           variant="caption"
                           color="text.secondary"
-                          sx={{ fontVariantNumeric: 'tabular-nums' }}
+                          sx={{
+                            fontVariantNumeric: 'tabular-nums',
+                            minWidth: 0,
+                            maxWidth: '100%',
+                          }}
                           noWrap
                         >
                           {summary}

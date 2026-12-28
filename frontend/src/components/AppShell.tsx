@@ -50,27 +50,27 @@ const NAV_ENTRIES: NavEntry[] = [
   {
     to: '/',
     labelKey: 'nav.overview',
-    icon: <DashboardOutlinedIcon fontSize="small" />,
+    icon: <DashboardOutlinedIcon sx={{ fontSize: 18 }} />,
     hideForRelay: true,
   },
-  { to: '/live', labelKey: 'nav.live', icon: <GridViewOutlinedIcon fontSize="small" /> },
+  { to: '/live', labelKey: 'nav.live', icon: <GridViewOutlinedIcon sx={{ fontSize: 18 }} /> },
   {
     to: '/recordings',
     labelKey: 'nav.recordings',
-    icon: <VideoLibraryOutlinedIcon fontSize="small" />,
+    icon: <VideoLibraryOutlinedIcon sx={{ fontSize: 18 }} />,
     hideForRelay: true,
   },
-  { to: '/cameras', labelKey: 'nav.cameras', icon: <VideocamOutlinedIcon fontSize="small" /> },
+  { to: '/cameras', labelKey: 'nav.cameras', icon: <VideocamOutlinedIcon sx={{ fontSize: 18 }} /> },
   {
     to: '/events',
     labelKey: 'nav.events',
-    icon: <NotificationsActiveOutlinedIcon fontSize="small" />,
+    icon: <NotificationsActiveOutlinedIcon sx={{ fontSize: 18 }} />,
     hideForRelay: true,
   },
   {
     to: '/system',
     labelKey: 'nav.system',
-    icon: <SettingsOutlinedIcon fontSize="small" />,
+    icon: <SettingsOutlinedIcon sx={{ fontSize: 18 }} />,
     adminOnly: true,
   },
 ];
@@ -129,7 +129,7 @@ function SidebarNav() {
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        width: 244,
+        width: 240,
         bgcolor: getOwlSurfaces(theme).chrome,
       })}
     >
@@ -192,7 +192,7 @@ function SidebarNav() {
       {me && (
         <Box
           sx={(theme) => ({
-            px: 1.75,
+            px: 1.5,
             py: 1.25,
             borderTop: 1,
             borderColor: 'divider',
@@ -430,8 +430,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-label={t('auth.signOut')}
           color="inherit"
           sx={(tTheme) => ({
-            width: 30,
-            height: 30,
+            width: 28,
+            height: 28,
             borderRadius: '6px',
             border: '1px solid',
             borderColor: getOwlSurfaces(tTheme).border,

@@ -377,6 +377,7 @@ function LiveWallToolbar({
             minWidth: 40,
             px: 1.25,
             fontSize: '0.875rem',
+            whiteSpace: 'nowrap',
             '@container (max-width: 460px)': { minWidth: 32, px: 1, fontSize: '0.8125rem' },
           },
           '@container (max-width: 460px)': {

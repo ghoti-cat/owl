@@ -43,8 +43,8 @@ export function TopBar({
   hideControls = false,
   hasSidebar = false,
 }: TopBarProps) {
-  // Center the 26px logo on the sidebar icons, 39px from the left edge.
-  const brandInset = hasSidebar ? 26 : 12;
+  // Align brand icon left edge with desktop sidebar nav icons (10px list + 10px item = 20px).
+  const brandInset = hasSidebar ? 20 : 12;
 
   return (
     <AppBar
@@ -63,14 +63,19 @@ export function TopBar({
         variant="dense"
         disableGutters
         sx={{
+          height: 56,
           minHeight: 56,
-          pl: `max(${brandInset}px, env(safe-area-inset-left, 0px))`,
+          pl: {
+            xs: `max(${brandInset}px, env(safe-area-inset-left, 0px))`,
+            md: 'max(20px, env(safe-area-inset-left, 0px))',
+          },
           pr: {
             xs: 'max(12px, env(safe-area-inset-right, 0px))',
             md: 'max(20px, env(safe-area-inset-right, 0px))',
           },
           justifyContent: 'space-between',
-          gap: 1,
+          gap: { xs: 0.75, sm: 1.5 },
+          minWidth: 0,
         }}
       >
         <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>

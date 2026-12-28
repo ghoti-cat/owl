@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	defaultBackupPrefix   = "owl"
 	defaultBackupJobLimit = 200
 	maxBackupJobLimit     = 1000
 	defaultBackupClaimLim = 10
@@ -34,13 +33,13 @@ JOIN recordings r ON r.id = rb.recording_id
 JOIN cameras c ON c.id = r.camera_id
 JOIN backup_targets t ON t.id = rb.target_id`
 
-// NormalizeBackupPrefix cleans a remote key prefix, defaulting to "owl" when empty.
+// NormalizeBackupPrefix cleans an optional remote key prefix, returning "" when empty.
 func NormalizeBackupPrefix(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	trimmed = strings.ReplaceAll(trimmed, `\`, "/")
 	trimmed = strings.Trim(trimmed, "/")
 	if trimmed == "" {
-		return defaultBackupPrefix, nil
+		return "", nil
 	}
 	parts := strings.Split(trimmed, "/")
 	clean := make([]string, 0, len(parts))
@@ -55,7 +54,7 @@ func NormalizeBackupPrefix(raw string) (string, error) {
 		clean = append(clean, p)
 	}
 	if len(clean) == 0 {
-		return defaultBackupPrefix, nil
+		return "", nil
 	}
 	return strings.Join(clean, "/"), nil
 }
