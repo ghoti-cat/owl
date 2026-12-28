@@ -121,6 +121,7 @@ type TestServerOptions struct {
 	Username      string
 	Password      string
 	UseDigest     bool
+	RejectPlay    bool
 	StreamPath    string
 }
 
@@ -420,6 +421,9 @@ func (s *TestServer) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Resp
 func (s *TestServer) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 	if err := s.checkAuth(ctx.Conn, ctx.Request); err != nil {
 		return &base.Response{StatusCode: base.StatusUnauthorized}, err
+	}
+	if s.opts.RejectPlay {
+		return &base.Response{StatusCode: base.StatusServiceUnavailable}, nil
 	}
 	return &base.Response{StatusCode: base.StatusOK}, nil
 }

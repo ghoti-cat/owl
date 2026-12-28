@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,17 @@ func TestProbeStreamMock(t *testing.T) {
 	}
 	if info2.FPS != 25 {
 		t.Errorf("mock fps = %d, want 25", info2.FPS)
+	}
+}
+
+func TestProbeStreamRejectsFailedPlay(t *testing.T) {
+	srv, err := rtsp.NewTestServer(rtsp.TestServerOptions{RejectPlay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	if _, err := ProbeStream(t.Context(), srv.URL(), ProbeOptions{}); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected PLAY rejection, got %v", err)
 	}
 }
 

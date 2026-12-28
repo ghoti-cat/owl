@@ -332,8 +332,12 @@ func TestStreamPTSContinuityAcrossReconnect(t *testing.T) {
 			t.Fatalf("WriteSample session 1: %v", err)
 		}
 	}
-	if flushed := p.flushPendingLive(); len(flushed) > 0 {
+	if flushed := p.endSession(); len(flushed) > 0 {
 		liveFrags = append(liveFrags, flushed)
+	}
+
+	if len(p.latestGOP) != 0 || len(p.latestKeyframe) != 0 {
+		t.Fatal("disconnected session still has a playback burst")
 	}
 
 	// Simulated RTSP reconnect -> depacketizer resets PTS back to 0!
@@ -348,7 +352,7 @@ func TestStreamPTSContinuityAcrossReconnect(t *testing.T) {
 			t.Fatalf("WriteSample session 2: %v", err)
 		}
 	}
-	if flushed := p.flushPendingLive(); len(flushed) > 0 {
+	if flushed := p.endSession(); len(flushed) > 0 {
 		liveFrags = append(liveFrags, flushed)
 	}
 	rec.Finalize()
@@ -698,7 +702,7 @@ func TestBFrameDTSAndVFRRecorderDurations(t *testing.T) {
 			t.Fatalf("WriteSample[%d]: %v", i, err)
 		}
 	}
-	if flushed := p.flushPendingLive(); len(flushed) > 0 {
+	if flushed := p.endSession(); len(flushed) > 0 {
 		liveFrags = append(liveFrags, flushed)
 	}
 	if len(liveFrags) != len(wantDTS) {
@@ -904,7 +908,11 @@ func TestLiveAVSyncAndZeroGapFragments(t *testing.T) {
 			audioClock += 5760 // 64ms in 90kHz ticks
 		}
 	}
-	if flushed := p.flushPendingLive(); len(flushed) > 0 {
+	// Inspect the live GOP while this session is still available to viewers.
+	p.mu.Lock()
+	flushed := p.flushPendingLiveLocked()
+	p.mu.Unlock()
+	if len(flushed) > 0 {
 		tid, tfdt, dur := extractFragmentTrackAndTiming(t, flushed)
 		videoFrags = append(videoFrags, fragRecord{trackID: tid, tfdt: tfdt, dur: dur})
 	}

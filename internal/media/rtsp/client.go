@@ -52,9 +52,7 @@ type Client struct {
 	// clock rate (ignoring RTCP Sender Reports).
 	OnG711Audio func(pts uint64, mulaw bool, sampleRate uint32, channels uint16, payload []byte)
 
-	cbMu         sync.RWMutex
 	onPacket     func(channel uint8, pkt RTPPacket)
-	onG711       func(pts uint64, mulaw bool, sampleRate uint32, channels uint16, payload []byte)
 	g711TSUnwrap rtpTimestampUnwrapper
 	g711TSShift  int64
 
@@ -108,22 +106,19 @@ func newGortsplibClient(ctx context.Context, rawURL string, opts ClientOptions) 
 			return dialer.DialContext(dialCtx, network, address)
 		},
 	}
+	// Close is safe only after Start has initialized gortsplib's lifecycle.
+	if err := c.Start(); err != nil {
+		return nil, nil, err
+	}
 	return c, u, nil
 }
 
 func runWithCancel[T any](ctx context.Context, c *gortsplib.Client, fn func() (T, error)) (T, error) {
-	done := make(chan struct{})
 	if ctx != nil {
-		go func() {
-			select {
-			case <-ctx.Done():
-				c.Close()
-			case <-done:
-			}
-		}()
+		stop := context.AfterFunc(ctx, c.Close)
+		defer stop()
 	}
 	res, err := fn()
-	close(done)
 	if ctx != nil && ctx.Err() != nil && err != nil {
 		return res, ctx.Err()
 	}
@@ -136,9 +131,6 @@ func describeWithClient(ctx context.Context, c *gortsplib.Client, u *base.URL) (
 		res  *base.Response
 	}
 	pair, err := runWithCancel(ctx, c, func() (descPair, error) {
-		if err := c.Start(); err != nil {
-			return descPair{}, err
-		}
 		desc, res, err := c.Describe(u)
 		return descPair{desc: desc, res: res}, err
 	})
@@ -174,8 +166,8 @@ func Describe(ctx context.Context, rawURL string, opts ClientOptions) (*SDP, err
 	return parsed, nil
 }
 
-// Dial connects to an RTSP/RTSPS camera, negotiates DESCRIBE/SETUP/PLAY for the video
-// track (H.264/H.265) and optional AAC audio track, and returns an active Client.
+// Dial connects to an RTSP/RTSPS camera and sets up the selected tracks.
+// Run starts playback once the caller is ready to receive the first keyframe.
 func Dial(ctx context.Context, rawURL string, opts ClientOptions) (*Client, error) {
 	c, u, err := newGortsplibClient(ctx, rawURL, opts)
 	if err != nil {
@@ -214,9 +206,6 @@ func Dial(ctx context.Context, rawURL string, opts ClientOptions) (*Client, erro
 			}
 		}
 		c.OnPacketRTPAny(cli.handleRTPPacket)
-		if _, err := c.Play(nil); err != nil {
-			return struct{}{}, fmt.Errorf("rtsp: play: %w", err)
-		}
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -255,10 +244,8 @@ func selectSessionMedias(desc *description.Session) (videoMedia, audioMedia *des
 }
 
 func (c *Client) handleRTPPacket(medi *description.Media, forma format.Format, pkt *rtp.Packet) {
-	c.cbMu.RLock()
 	cb := c.onPacket
-	g711CB := c.onG711
-	c.cbMu.RUnlock()
+	g711CB := c.OnG711Audio
 
 	if medi == c.audioMedia && c.g711Format != nil && g711CB != nil && len(pkt.Payload) > 0 {
 		f := c.g711Format
@@ -328,31 +315,21 @@ func (c *Client) IsUDP() bool {
 	return false
 }
 
-// Run dispatches incoming RTP packets to onPacket until ctx is canceled or the session closes.
+// Run starts playback and dispatches RTP until ctx is canceled or the session closes.
 func (c *Client) Run(ctx context.Context, onPacket func(channel uint8, pkt RTPPacket)) error {
-	c.cbMu.Lock()
+	// A relay can send a complete GOP immediately after the PLAY response.
 	c.onPacket = onPacket
-	c.onG711 = c.OnG711Audio
-	c.cbMu.Unlock()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
 
-	defer func() {
-		c.cbMu.Lock()
-		c.onPacket = nil
-		c.onG711 = nil
-		c.cbMu.Unlock()
-	}()
-
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = c.Close()
-		case <-done:
+	if _, err := c.raw.Play(nil); err != nil {
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-	}()
-
+		return fmt.Errorf("rtsp: play: %w", err)
+	}
 	err := c.raw.Wait()
-	close(done)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

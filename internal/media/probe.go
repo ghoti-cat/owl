@@ -81,7 +81,9 @@ func probeRTSPStream(ctx context.Context, rawURL string, opts ProbeOptions) (Str
 	info := extractSDPProbeInfo(sdp)
 	vt := sdp.VideoTrack()
 	if vt != nil {
-		sniffRTSPPackets(ctx, client, vt, &info)
+		if err := sniffRTSPPackets(ctx, client, vt, &info); err != nil {
+			return StreamProbeInfo{}, err
+		}
 	}
 
 	finalizeProbeFlags(&info)
@@ -141,7 +143,7 @@ func extractSDPProbeInfo(sdp *rtsp.SDP) StreamProbeInfo {
 	return info
 }
 
-func sniffRTSPPackets(ctx context.Context, client *rtsp.Client, vt *rtsp.MediaTrack, info *StreamProbeInfo) {
+func sniffRTSPPackets(ctx context.Context, client *rtsp.Client, vt *rtsp.MediaTrack, info *StreamProbeInfo) error {
 	readCtx, cancel := context.WithTimeout(ctx, probeRTPReadWindow)
 	defer cancel()
 
@@ -165,7 +167,7 @@ func sniffRTSPPackets(ctx context.Context, client *rtsp.Client, vt *rtsp.MediaTr
 		lastPTS      uint64
 	)
 
-	_ = client.Run(readCtx, func(ch uint8, pkt rtsp.RTPPacket) {
+	err := client.Run(readCtx, func(ch uint8, pkt rtsp.RTPPacket) {
 		now := time.Now()
 		if firstPktAt.IsZero() {
 			firstPktAt = now
@@ -201,6 +203,13 @@ func sniffRTSPPackets(ctx context.Context, client *rtsp.Client, vt *rtsp.MediaTr
 		}
 	})
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if videoPackets == 0 && err != nil {
+		return err
+	}
+
 	if estFPS := estimateFPSFromPTS(framePTS); estFPS > 0 {
 		info.FPS = estFPS
 	}
@@ -209,6 +218,7 @@ func sniffRTSPPackets(ctx context.Context, client *rtsp.Client, vt *rtsp.MediaTr
 			info.BitrateBps = int64(float64(totalBytes*8) / elapsed.Seconds())
 		}
 	}
+	return nil
 }
 
 func applyVideoSPS(info *StreamProbeInfo, codec string, sps []byte) {

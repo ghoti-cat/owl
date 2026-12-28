@@ -178,12 +178,11 @@ func resolveScaleDimensions(w, h int) (outW, outH int, ok bool) {
 // transcodeRelayFanout packetizes demuxed MPEG-TS video and AAC audio frames into RTP
 // for downstream :8554 RTSP relay subscribers.
 type transcodeRelayFanout struct {
-	mu          sync.Mutex
-	relay       *rtsp.RelayServer
-	streamPaths []string
-	h264Pkt     *rtsp.H264Packetizer
-	h265Pkt     *rtsp.H265Packetizer
-	aacPkt      *rtsp.AACPacketizer
+	mu       sync.Mutex
+	pipeline *streamPipeline
+	h264Pkt  *rtsp.H264Packetizer
+	h265Pkt  *rtsp.H265Packetizer
+	aacPkt   *rtsp.AACPacketizer
 
 	videoCodec string
 	vps        []byte
@@ -196,16 +195,15 @@ type transcodeRelayFanout struct {
 	published  bool
 }
 
-func newTranscodeRelayFanout(relay *rtsp.RelayServer, streamPaths []string) *transcodeRelayFanout {
-	if relay == nil || len(streamPaths) == 0 {
+func newTranscodeRelayFanout(p *streamPipeline) *transcodeRelayFanout {
+	if p.relay == nil {
 		return nil
 	}
 	return &transcodeRelayFanout{
-		relay:       relay,
-		streamPaths: streamPaths,
-		h264Pkt:     rtsp.NewH264Packetizer(96, 0x0B1D1001, 1200),
-		h265Pkt:     rtsp.NewH265Packetizer(96, 0x0B1D1002, 1200),
-		aacPkt:      rtsp.NewAACPacketizer(97, 0x0B1D1003),
+		pipeline: p,
+		h264Pkt:  rtsp.NewH264Packetizer(96, 0x0B1D1001, 1200),
+		h265Pkt:  rtsp.NewH265Packetizer(96, 0x0B1D1002, 1200),
+		aacPkt:   rtsp.NewAACPacketizer(97, 0x0B1D1003),
 	}
 }
 
@@ -243,11 +241,7 @@ func (f *transcodeRelayFanout) pushVideo(au rtsp.AccessUnit, rawNALUs [][]byte) 
 	}
 	f.mu.Unlock()
 
-	for _, pkt := range pkts {
-		for _, path := range f.streamPaths {
-			f.relay.PushRTP(path, 0, pkt.Raw)
-		}
-	}
+	f.pipeline.pushRelayVideo(pkts, au.IsKeyframe)
 }
 
 func (f *transcodeRelayFanout) pushAudio(au rtsp.AACAccessUnit) {
@@ -267,9 +261,7 @@ func (f *transcodeRelayFanout) pushAudio(au rtsp.AACAccessUnit) {
 	pkt := f.aacPkt.Packetize(au.Data, au.PTS)
 	f.mu.Unlock()
 
-	for _, path := range f.streamPaths {
-		f.relay.PushRTP(path, 2, pkt.Raw)
-	}
+	f.pipeline.pushRelayAudio(pkt.Raw)
 }
 
 func (f *transcodeRelayFanout) publishSDPLocked() {
@@ -296,10 +288,7 @@ func (f *transcodeRelayFanout) publishSDPLocked() {
 			AudioConfig: f.audioCfg,
 		})
 	}
-	sdp := rtsp.BuildSDP("Owl Transcoded Stream", tracks)
-	for _, path := range f.streamPaths {
-		f.relay.PublishStream(path, sdp)
-	}
+	f.pipeline.publishRelayStream(rtsp.BuildSDP("Owl Transcoded Stream", tracks))
 	f.published = true
 }
 
@@ -528,14 +517,14 @@ func (p *streamPipeline) execPipedRTSPTranscode(
 	defer func() { _ = client.Close() }()
 
 	p.beginSession()
-	defer p.flushPendingLive()
+	defer p.endSession()
 
 	sessionCtx, stopWatchdog, watchdogTriggered := p.startVideoFrameWatchdog(ctx, "ffmpeg-pipe")
 	defer stopWatchdog()
 	pipeCtx, cancelPipe := context.WithCancel(sessionCtx)
 	defer cancelPipe()
 
-	fanout := newTranscodeRelayFanout(p.relay, p.relayPaths())
+	fanout := newTranscodeRelayFanout(p)
 	audioCh, hasAudio := client.AudioChannel()
 	aacDep, audioTx := p.setupPipedTranscodeAudio(ctx, pipeCtx, client, sdp, hasAudio, audioMode, ffmpegPath, fanout)
 	if audioTx != nil {
@@ -793,7 +782,7 @@ func (p *streamPipeline) runFFmpegOnce(ctx context.Context, videoCopy bool, audi
 
 func (p *streamPipeline) execFFmpegPlan(ctx context.Context, ffmpegPath string, plan transcodePlan) (int, bool, error) {
 	p.beginSession()
-	defer p.flushPendingLive()
+	defer p.endSession()
 	p.mu.Lock()
 	prevState := p.state
 	p.state = "connecting"
@@ -870,7 +859,7 @@ func (p *streamPipeline) demuxMPEGTSStreamWithFanout(
 	fanout *transcodeRelayFanout,
 ) (int, error) {
 	if fanout == nil {
-		fanout = newTranscodeRelayFanout(p.relay, p.relayPaths())
+		fanout = newTranscodeRelayFanout(p)
 	}
 	videoFrames := 0
 

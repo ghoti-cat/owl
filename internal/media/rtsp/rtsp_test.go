@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
-	"github.com/pion/rtp"
 )
 
 func mustAVCC(t *testing.T, nalus ...[]byte) []byte {
@@ -341,75 +341,11 @@ func TestRelayTrackControlPathAndCleanShutdown(t *testing.T) {
 	}
 }
 
-func TestRelaySubscriberChannelRemappingAndFiltering(t *testing.T) {
-	ctx := t.Context()
-	relay := NewRelayServer(RelayOptions{ListenAddr: "127.0.0.1:0"})
-	if err := relay.Start(ctx); err != nil {
-		t.Fatalf("relay.Start: %v", err)
-	}
-	defer func() { _ = relay.Close() }()
-
-	sdp := BuildSDP("Remap Test", []MediaTrack{
-		{Type: "video", Codec: "h264", PayloadType: 96, ClockRate: 90000, ControlURL: "trackID=0", SPS: SyntheticH264SPS, PPS: SyntheticH264PPS},
-		{Type: "audio", Codec: "aac", PayloadType: 97, ClockRate: 48000, Channels: 2, ControlURL: "trackID=1", AudioConfig: []byte{0x11, 0x90}},
-	})
-	relay.PublishStream("remap/main", sdp)
-
-	netConn, err := net.DialTimeout("tcp", relay.Addr(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial relay: %v", err)
-	}
-	defer func() { _ = netConn.Close() }()
-	rtspConn := conn.NewConn(bufio.NewReader(netConn), netConn)
-
-	// SETUP only video trackID=0 requesting custom interleaved channels 4-5.
-	setupReq := "SETUP rtsp://" + relay.Addr() + "/remap/main/trackID=0 RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP/TCP;unicast;interleaved=4-5\r\n\r\n"
-	if _, err := io.WriteString(netConn, setupReq); err != nil {
-		t.Fatalf("write SETUP: %v", err)
-	}
-	resp, err := rtspConn.ReadResponse()
-	if err != nil || resp.StatusCode != base.StatusOK {
-		t.Fatalf("SETUP resp: err=%v resp=%+v", err, resp)
-	}
-	sess, _, _ := strings.Cut(resp.Header["Session"][0], ";")
-
-	playReq := "PLAY rtsp://" + relay.Addr() + "/remap/main RTSP/1.0\r\nCSeq: 2\r\nSession: " + sess + "\r\n\r\n"
-	if _, err := io.WriteString(netConn, playReq); err != nil {
-		t.Fatalf("write PLAY: %v", err)
-	}
-	if resp, err = rtspConn.ReadResponse(); err != nil || resp.StatusCode != base.StatusOK {
-		t.Fatalf("PLAY resp: err=%v resp=%+v", err, resp)
-	}
-
-	// Push an audio packet on upstream ch=2 (must be filtered out!) and a video packet on upstream ch=0 (must arrive remapped to ch=4!).
-	audioPkt := MarshalRTP(RTPPacket{Version: 2, PayloadType: 97, SequenceNumber: 1, Timestamp: 100, Payload: []byte{0xAA}})
-	videoPkt := MarshalRTP(RTPPacket{Version: 2, PayloadType: 96, SequenceNumber: 2, Timestamp: 200, Payload: SyntheticH264IDR})
-	relay.PushRTP("remap/main", 2, audioPkt)
-	relay.PushRTP("remap/main", 0, videoPkt)
-
-	_ = netConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var gotCh int
-	var gotPayload []byte
-	for {
-		what, err := rtspConn.Read()
-		if err != nil {
-			t.Fatalf("rtspConn.Read: %v", err)
-		}
-		if f, ok := what.(*base.InterleavedFrame); ok {
-			gotCh = f.Channel
-			gotPayload = f.Payload
-			break
-		}
-	}
-	if gotCh != 4 {
-		t.Fatalf("remapped interleaved channel = %d, want 4", gotCh)
-	}
-	var gotRTP rtp.Packet
-	if err := gotRTP.Unmarshal(gotPayload); err != nil {
-		t.Fatalf("unmarshal relayed RTP: %v", err)
-	}
-	if gotRTP.PayloadType != 96 || gotRTP.Timestamp != 200 || !bytes.Equal(gotRTP.Payload, SyntheticH264IDR) {
-		t.Errorf("received unexpected RTP packet (audio packet should have been filtered): pt=%d ts=%d payload=%x", gotRTP.PayloadType, gotRTP.Timestamp, gotRTP.Payload)
+func TestDescribeCancelledBeforeStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Describe(ctx, "rtsp://127.0.0.1:8554/test", ClientOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled DESCRIBE, got %v", err)
 	}
 }
 

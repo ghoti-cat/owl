@@ -16,7 +16,6 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/sdpunmarshaler"
-	"github.com/pion/rtp"
 )
 
 const relayAuthRealm = `Basic realm="Owl RTSP Relay"`
@@ -39,10 +38,14 @@ type relayStreamEntry struct {
 	stream     *gortsplib.ServerStream
 	videoMedia *description.Media
 	audioMedia *description.Media
+
+	mu  sync.Mutex // serializes live writes with the initial PLAY burst
+	gop relayGOP
 }
 
 type relayConnState struct {
-	authedPath string
+	authedPath  string
+	pendingPlay *relayStreamEntry
 }
 
 type relaySessionState struct {
@@ -93,10 +96,11 @@ func (r *RelayServer) Start(ctx context.Context) error {
 
 	var boundAddr string
 	srv := &gortsplib.Server{
-		RTSPAddress:  r.opts.ListenAddr,
-		Handler:      r,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		RTSPAddress:    r.opts.ListenAddr,
+		WriteQueueSize: relayWriteQueueSize,
+		Handler:        r,
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   15 * time.Second,
 		Listen: func(network, address string) (net.Listener, error) {
 			ln, err := net.Listen(network, address)
 			if err != nil {
@@ -244,49 +248,51 @@ func (r *RelayServer) UnpublishStream(streamPath string) {
 	}
 }
 
-// PushRTP forwards a single serialized RTP packet to all downstream subscribers on streamPath.
-// channel 0 routes to video; channel 2 routes to audio.
-func (r *RelayServer) PushRTP(streamPath string, channel uint8, rawRTP []byte) {
-	if len(rawRTP) < 12 {
-		return
-	}
-	key := normalizeRelayPath(streamPath)
+func (r *RelayServer) streamEntry(streamPath string) *relayStreamEntry {
 	r.mu.RLock()
-	entry := r.streams[key]
-	r.mu.RUnlock()
-	if entry == nil || entry.stream == nil {
+	defer r.mu.RUnlock()
+	return r.streams[normalizeRelayPath(streamPath)]
+}
+
+// PushVideo forwards all packets of an access unit using the ingest decoder's
+// keyframe decision. The packets' wire bytes must remain immutable.
+func (r *RelayServer) PushVideo(streamPath string, packets []RTPPacket, keyframe bool) {
+	e := r.streamEntry(streamPath)
+	if e == nil || e.stream == nil || e.videoMedia == nil || len(packets) == 0 {
 		return
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for i := range packets {
+		e.writeRTP(e.videoMedia, packets[i].Raw, now, keyframe && i == 0)
+	}
+}
 
-	var medi *description.Media
+// PushRTP forwards one immutable RTP packet (channel 0 video, 2 audio).
+// Use PushVideo for assembled video so new readers can start at a keyframe.
+func (r *RelayServer) PushRTP(streamPath string, channel uint8, rawRTP []byte) {
+	e := r.streamEntry(streamPath)
+	if e == nil || e.stream == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	switch channel {
 	case 0:
-		medi = entry.videoMedia
+		e.writeRTP(e.videoMedia, rawRTP, time.Now(), false)
 	case 2:
-		medi = entry.audioMedia
-	default:
-		return
+		e.writeRTP(e.audioMedia, rawRTP, time.Now(), false)
 	}
-	if medi == nil || len(medi.Formats) == 0 {
-		return
-	}
+}
 
-	var pkt rtp.Packet
-	if err := pkt.Unmarshal(rawRTP); err != nil {
-		return
+// ResetGOP discards packets from a disconnected source without dropping readers.
+func (r *RelayServer) ResetGOP(streamPath string) {
+	if e := r.streamEntry(streamPath); e != nil {
+		e.mu.Lock()
+		e.gop.reset()
+		e.mu.Unlock()
 	}
-	// Ensure PayloadType matches a registered format in medi to avoid unknown-PT panics.
-	matched := false
-	for _, f := range medi.Formats {
-		if f.PayloadType() == pkt.PayloadType {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		pkt.PayloadType = medi.Formats[0].PayloadType()
-	}
-	_ = entry.stream.WritePacketRTP(medi, &pkt)
 }
 
 // OnDescribe implements gortsplib.ServerHandlerOnDescribe.
@@ -304,7 +310,13 @@ func (r *RelayServer) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*ba
 
 // OnResponse implements gortsplib.ServerHandlerOnResponse.
 // Strips query parameters from Content-Base so API keys are never echoed in DESCRIBE responses.
-func (r *RelayServer) OnResponse(_ *gortsplib.ServerConn, res *base.Response) {
+func (r *RelayServer) OnResponse(conn *gortsplib.ServerConn, res *base.Response) {
+	if st, ok := conn.UserData().(*relayConnState); ok && st.pendingPlay != nil {
+		entry := st.pendingPlay
+		st.pendingPlay = nil
+		entry.finishPlay(conn.Session(), res)
+		return
+	}
 	cb, ok := res.Header["Content-Base"]
 	if !ok || len(cb) != 1 || !strings.Contains(cb[0], "?") {
 		return
@@ -349,12 +361,28 @@ func (r *RelayServer) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Respo
 		ctx.Session.SetUserData(st)
 	}
 	if !st.playing {
+		entry := r.streamEntry(cleanPath)
+		if entry == nil || entry.stream != ctx.Session.Stream() {
+			return &base.Response{StatusCode: base.StatusNotFound}, nil
+		}
 		st.playing = true
 		if r.opts.OnSubscriberChange != nil {
 			r.opts.OnSubscriberChange(cleanPath, +1)
 		}
+
+		// gortsplib activates the reader between OnPlay and OnResponse.
+		// Serialize that transition with writes so no live packet can jump
+		// ahead of replay. OnResponse runs before any socket write.
+		entry.mu.Lock()
+		ctx.Conn.SetUserData(&relayConnState{authedPath: cleanPath, pendingPlay: entry})
 	}
 	return &base.Response{StatusCode: base.StatusOK}, nil
+}
+
+// OnStreamWriteError drops a stalled reader when its bounded queue fills.
+// Waiting or retrying here would block the camera and all other viewers.
+func (r *RelayServer) OnStreamWriteError(ctx *gortsplib.ServerHandlerOnStreamWriteErrorCtx) {
+	ctx.Session.Close()
 }
 
 // OnSessionClose implements gortsplib.ServerHandlerOnSessionClose.

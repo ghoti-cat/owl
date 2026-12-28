@@ -76,10 +76,11 @@ type streamConfig struct {
 }
 
 type streamPipeline struct {
-	cfg      streamConfig
-	relay    *rtsp.RelayServer
-	recorder *segmentRecorder
-	logger   *slog.Logger
+	cfg        streamConfig
+	relay      *rtsp.RelayServer
+	relayPaths []string
+	recorder   *segmentRecorder
+	logger     *slog.Logger
 
 	recordCheck func() (trigger string, active bool)
 
@@ -165,7 +166,19 @@ func newStreamPipeline(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var paths []string
+	if relay != nil {
+		slug := strings.Trim(cfg.slug, "/")
+		if slug == "" {
+			slug = cfg.cameraID
+		}
+		paths = append(paths, slug+"/"+cfg.variant)
+		if cfg.fallbackRelayVariant != "" {
+			paths = append(paths, slug+"/"+cfg.fallbackRelayVariant)
+		}
+	}
 	return &streamPipeline{
+		relayPaths:   paths,
 		cfg:          cfg,
 		relay:        relay,
 		recorder:     recorder,
@@ -193,50 +206,27 @@ func (p *streamPipeline) needsVideoTranscode() bool {
 		p.cfg.targetBitrateKbps > 0
 }
 
-func (p *streamPipeline) relayPath() string {
-	slug := strings.Trim(p.cfg.slug, "/")
-	if slug == "" {
-		slug = p.cfg.cameraID
-	}
-	return slug + "/" + p.cfg.variant
-}
-
-func (p *streamPipeline) relayPaths() []string {
-	primary := p.relayPath()
-	if p.cfg.fallbackRelayVariant == "" {
-		return []string{primary}
-	}
-	slug := strings.Trim(p.cfg.slug, "/")
-	if slug == "" {
-		slug = p.cfg.cameraID
-	}
-	return []string{primary, slug + "/" + p.cfg.fallbackRelayVariant}
-}
-
 func (p *streamPipeline) publishRelayStream(sdp string) {
-	if p.relay == nil {
-		return
-	}
-	for _, path := range p.relayPaths() {
+	for _, path := range p.relayPaths {
 		p.relay.PublishStream(path, sdp)
 	}
 }
 
 func (p *streamPipeline) unpublishRelayStream() {
-	if p.relay == nil {
-		return
-	}
-	for _, path := range p.relayPaths() {
+	for _, path := range p.relayPaths {
 		p.relay.UnpublishStream(path)
 	}
 }
 
-func (p *streamPipeline) pushRelayRTP(channel uint8, rawRTP []byte) {
-	if p.relay == nil {
-		return
+func (p *streamPipeline) pushRelayVideo(packets []rtsp.RTPPacket, keyframe bool) {
+	for _, path := range p.relayPaths {
+		p.relay.PushVideo(path, packets, keyframe)
 	}
-	for _, path := range p.relayPaths() {
-		p.relay.PushRTP(path, channel, rawRTP)
+}
+
+func (p *streamPipeline) pushRelayAudio(rawRTP []byte) {
+	for _, path := range p.relayPaths {
+		p.relay.PushRTP(path, 2, rawRTP)
 	}
 }
 
@@ -825,10 +815,19 @@ func (p *streamPipeline) beginSession() {
 	p.mu.Unlock()
 }
 
-func (p *streamPipeline) flushPendingLive() []byte {
+func (p *streamPipeline) endSession() []byte {
+	for _, path := range p.relayPaths {
+		p.relay.ResetGOP(path)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.flushPendingLiveLocked()
+	last := p.flushPendingLiveLocked()
+	// Keep the timeline and subscribers, but never prime a new viewer
+	// with frames from the previous camera connection.
+	p.latestGOP = nil
+	p.latestKeyframe = nil
+	p.lastAudioFrag = gopAudioFrag{}
+	return last
 }
 
 func (p *streamPipeline) flushPendingLiveLocked() []byte {
@@ -857,7 +856,7 @@ func (p *streamPipeline) flushPendingLiveVideoLocked() []byte {
 
 func (p *streamPipeline) runMockLoop(ctx context.Context) {
 	p.beginSession()
-	defer p.flushPendingLive()
+	defer p.endSession()
 	p.mu.Lock()
 	p.transcodeActive = false
 	p.hwaccelBackend = ""
@@ -876,9 +875,7 @@ func (p *streamPipeline) runMockLoop(ctx context.Context) {
 
 	emit := func() {
 		frame := gen.NextFrame()
-		for _, pkt := range frame.RTPPackets {
-			p.pushRelayRTP(0, pkt.Raw)
-		}
+		p.pushRelayVideo(frame.RTPPackets, frame.AccessUnit.IsKeyframe)
 		p.handleAccessUnit(ctx, frame.AccessUnit)
 	}
 
@@ -895,7 +892,7 @@ func (p *streamPipeline) runMockLoop(ctx context.Context) {
 
 func (p *streamPipeline) runRTSPOnce(ctx context.Context) error {
 	p.beginSession()
-	defer p.flushPendingLive()
+	defer p.endSession()
 	p.mu.Lock()
 	prevState := p.state
 	p.state = "connecting"
@@ -940,7 +937,7 @@ func (p *streamPipeline) runRTSPOnce(ctx context.Context) error {
 
 	runErr := client.Run(sessionCtx, func(ch uint8, pkt rtsp.RTPPacket) {
 		if nativeAAC && ch == audioCh {
-			p.pushRelayRTP(2, pkt.Raw)
+			p.pushRelayAudio(pkt.Raw)
 			for _, audioAU := range aacDep.Push(pkt) {
 				p.handleAudioUnit(ctx, audioAU)
 			}
@@ -969,7 +966,8 @@ type rtspVideoSession struct {
 	h265Dep         *rtsp.H265Depacketizer
 	h264RelayPkt    *rtsp.H264Packetizer
 	h265RelayPkt    *rtsp.H265Packetizer
-	pendingRaw      [][]byte
+	pending         []rtsp.RTPPacket
+	partial         bool
 	hasPendingTS    bool
 	pendingTS       uint32
 }
@@ -1015,14 +1013,6 @@ func (s *rtspVideoSession) maybeRepublishSDP(vps, sps, pps []byte) {
 	s.p.publishRelayStream(buildNormalizedRelaySDP(s.sessionName, &s.relayVideoTrack, s.relayAudio))
 }
 
-func (s *rtspVideoSession) flushRaw() {
-	for _, raw := range s.pendingRaw {
-		s.p.pushRelayRTP(0, raw)
-	}
-	s.pendingRaw = s.pendingRaw[:0]
-	s.hasPendingTS = false
-}
-
 func (s *rtspVideoSession) packetizeSanitized(au rtsp.AccessUnit, ts uint32) {
 	nalus := ensureRelayKeyframeParams(au)
 	if len(nalus) == 0 {
@@ -1040,9 +1030,7 @@ func (s *rtspVideoSession) packetizeSanitized(au rtsp.AccessUnit, ts uint32) {
 		}
 		pkts = s.h264RelayPkt.Packetize(nalus, uint64(ts))
 	}
-	for _, rtpPkt := range pkts {
-		s.p.pushRelayRTP(0, rtpPkt.Raw)
-	}
+	s.p.pushRelayVideo(pkts, au.IsKeyframe)
 }
 
 func (s *rtspVideoSession) onPacket(ctx context.Context, pkt rtsp.RTPPacket) {
@@ -1051,7 +1039,7 @@ func (s *rtspVideoSession) onPacket(ctx context.Context, pkt rtsp.RTPPacket) {
 	if tsChanged {
 		frameTS = s.pendingTS
 	} else {
-		s.pendingRaw = append(s.pendingRaw, pkt.Raw)
+		s.pending = append(s.pending, pkt)
 		s.pendingTS = pkt.Timestamp
 		s.hasPendingTS = true
 	}
@@ -1064,32 +1052,31 @@ func (s *rtspVideoSession) onPacket(ctx context.Context, pkt rtsp.RTPPacket) {
 		aus = s.h264Dep.Push(pkt)
 	}
 
-	if len(aus) > 0 {
-		for _, au := range aus {
-			s.maybeRepublishSDP(au.VPS, au.SPS, au.PPS)
-			if au.Sanitized {
-				s.packetizeSanitized(au, frameTS)
-			} else {
-				s.flushRaw()
-			}
-			s.p.handleAccessUnit(ctx, au)
+	for _, au := range aus {
+		s.maybeRepublishSDP(au.VPS, au.SPS, au.PPS)
+		if au.Sanitized {
+			s.packetizeSanitized(au, frameTS)
+		} else {
+			s.p.pushRelayVideo(s.pending, au.IsKeyframe && !s.partial)
 		}
-		s.pendingRaw = s.pendingRaw[:0]
-		s.hasPendingTS = false
-		if tsChanged {
-			s.pendingRaw = append(s.pendingRaw, pkt.Raw)
-			s.pendingTS = pkt.Timestamp
-			s.hasPendingTS = true
-		}
-		return
+		s.p.handleAccessUnit(ctx, au)
 	}
 
-	if tsChanged {
-		s.pendingRaw = append(s.pendingRaw[:0], pkt.Raw)
-		s.pendingTS = pkt.Timestamp
-		s.hasPendingTS = true
-	} else if len(s.pendingRaw) >= maxPendingRelayPackets {
-		s.flushRaw()
+	if len(aus) > 0 || tsChanged {
+		clear(s.pending)
+		s.pending = s.pending[:0]
+		s.partial = false
+		s.hasPendingTS = tsChanged
+		if tsChanged {
+			s.pending = append(s.pending, pkt)
+			s.pendingTS = pkt.Timestamp
+		}
+	} else if len(s.pending) >= maxPendingRelayPackets {
+		// Keep forwarding unusually large frames, but never seed a GOP from a tail.
+		s.p.pushRelayVideo(s.pending, false)
+		clear(s.pending)
+		s.pending = s.pending[:0]
+		s.partial = true
 	}
 }
 
@@ -1174,7 +1161,7 @@ func (p *streamPipeline) setupG711AudioTranscoder(ctx context.Context, client *r
 	aacRelayPkt := rtsp.NewAACPacketizer(97, 0x0B1D1003)
 	audioTx, err := startPCMAACTranscoder(ctx, hw.FFmpegPath, g711Rate, g711Ch, func(au rtsp.AACAccessUnit) {
 		if pkt := aacRelayPkt.Packetize(au.Data, au.PTS); len(pkt.Raw) > 0 {
-			p.pushRelayRTP(2, pkt.Raw)
+			p.pushRelayAudio(pkt.Raw)
 		}
 		p.handleAudioUnit(ctx, au)
 	}, p.logger)
