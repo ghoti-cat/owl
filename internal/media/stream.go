@@ -90,6 +90,7 @@ type streamPipeline struct {
 
 	mu                   sync.RWMutex
 	running              bool
+	retired              bool // Permanent after removal or replacement, unlike a watch-only idle stop.
 	cancel               context.CancelFunc
 	wg                   sync.WaitGroup
 	idleTimer            *time.Timer
@@ -235,7 +236,7 @@ func (p *streamPipeline) start(parentCtx context.Context) {
 	defer p.lifecycleMu.Unlock()
 
 	p.mu.Lock()
-	if p.running || p.cfg.streamURL == "" {
+	if p.retired || p.running || p.cfg.streamURL == "" {
 		p.mu.Unlock()
 		return
 	}
@@ -280,13 +281,20 @@ func (p *streamPipeline) stopIfIdle() {
 
 func (p *streamPipeline) stopLocked(onlyIfIdle bool) {
 	p.mu.Lock()
-	if onlyIfIdle && (!p.running || p.activeViewers > 0 || p.pendingViewers > 0 || p.relayViewers > 0) {
+	if p.retired || onlyIfIdle && (!p.running || p.activeViewers > 0 || p.pendingViewers > 0 || p.relayViewers > 0) {
 		p.mu.Unlock()
 		return
 	}
 	if p.idleTimer != nil {
 		p.idleTimer.Stop()
 		p.idleTimer = nil
+	}
+	if !onlyIfIdle {
+		p.retired = true
+		if !p.readyClosed {
+			p.readyClosed = true
+			close(p.readyCh)
+		}
 	}
 	cancel := p.cancel
 	p.cancel = nil
@@ -313,8 +321,10 @@ func (p *streamPipeline) stopLocked(onlyIfIdle bool) {
 	p.state = "offline"
 	p.transcodeActive = false
 	p.hwaccelBackend = ""
-	p.readyCh = make(chan struct{})
-	p.readyClosed = false
+	if onlyIfIdle {
+		p.readyCh = make(chan struct{})
+		p.readyClosed = false
+	}
 	p.initSeg = nil
 	p.initDirty = false
 	p.initHasAudio = false
@@ -374,21 +384,22 @@ func (p *streamPipeline) waitReady(ctx context.Context, parentCtx context.Contex
 	ready := p.readyClosed
 	ch := p.readyCh
 	p.mu.RUnlock()
-	if ready {
-		return nil
+	if !ready {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(timeout):
+			return ErrStreamUnavailable
+		}
 	}
 
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
-	select {
-	case <-ch:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.retired {
 		return ErrStreamUnavailable
 	}
+	return nil
 }
 
 func (p *streamPipeline) codecInfo(parentCtx context.Context) (mimeCodec, videoCodec, audioCodec string, err error) {
@@ -404,6 +415,9 @@ func (p *streamPipeline) codecInfo(parentCtx context.Context) (mimeCodec, videoC
 
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.retired {
+		return "", "", "", ErrStreamUnavailable
+	}
 	return p.mimeCodec, p.videoCodec, p.audioCodec, nil
 }
 
@@ -415,6 +429,9 @@ func (p *streamPipeline) streamLiveFMP4(ctx context.Context, parentCtx context.C
 	}
 
 	sub, initSeg, burst := p.promotePendingToSubscriber()
+	if sub == nil {
+		return ErrStreamUnavailable
+	}
 	defer p.removeSubscriber(sub)
 
 	// WebSocket clients need the codec string from the same generation as
@@ -507,6 +524,10 @@ func (p *streamPipeline) promotePendingToSubscriber() (*liveSubscriber, []byte, 
 	p.mu.Lock()
 	if p.pendingViewers > 0 {
 		p.pendingViewers--
+	}
+	if p.retired {
+		p.mu.Unlock()
+		return nil, nil, nil
 	}
 	if p.idleTimer != nil {
 		p.idleTimer.Stop()

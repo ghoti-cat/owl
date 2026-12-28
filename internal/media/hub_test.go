@@ -228,6 +228,55 @@ func TestHubWatchOnlyAndPrivacyMode(t *testing.T) {
 	}
 }
 
+func TestRetiredPipelineCannotRestart(t *testing.T) {
+	for _, action := range []string{"privacy", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			catalog := &memoryCatalog{}
+			hub, err := NewHub(catalog, HubOptions{RecordingsDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hub.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hub.Close() }()
+
+			spec := CameraSpec{ID: "porch", Mode: ModeContinuous, MainStreamURL: "mock://synthetic?fps=30"}
+			hub.SyncCamera(spec)
+			// Two viewers pause, one after lookup and one just before subscribing.
+			old, root, err := hub.resolveStream(spec.ID, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			old.claimPendingViewer()
+			if err := old.waitReady(t.Context(), root, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if action == "privacy" {
+				private := spec
+				private.PrivacyActive = true
+				hub.SyncCamera(private)
+			} else {
+				hub.RemoveCamera(spec.ID)
+			}
+			if _, _, _, err := old.codecInfo(root); !errors.Is(err, ErrStreamUnavailable) {
+				t.Fatalf("retired pipeline codecInfo returned %v", err)
+			}
+			if sub, _, _ := old.promotePendingToSubscriber(); sub != nil {
+				t.Fatal("viewer joined a retired pipeline")
+			}
+			if starts, stops := catalog.counts(); starts != 1 || stops != 1 {
+				t.Fatalf("recording starts=%d stops=%d after retirement", starts, stops)
+			}
+
+			hub.SyncCamera(spec)
+			if _, video, _, err := hub.StreamCodecInfo(spec.ID, "main"); err != nil || video != "h264" {
+				t.Fatalf("replacement stream codec=%q err=%v", video, err)
+			}
+		})
+	}
+}
+
 func TestHubEventTriggeredRecording(t *testing.T) {
 	cat := &memoryCatalog{}
 	hub, err := NewHub(cat, HubOptions{
