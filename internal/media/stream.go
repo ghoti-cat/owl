@@ -25,7 +25,6 @@ const (
 	audioBatchSize                   = 1
 	codecWaitTimeout                 = 5 * time.Second
 	defaultVideoFrameWatchdogTimeout = 20 * time.Second
-	maxPendingRelayPackets           = 256
 	minVideoStep90k                  = 900   // 10ms minimum step between video frames
 	audioSlewEnter90k                = 22500 // 0.25s A/V drift threshold to begin gentle duration slewing
 	audioSlewExit90k                 = 9000  // 0.10s A/V drift hysteresis threshold to stop slewing
@@ -1106,7 +1105,9 @@ func (s *rtspVideoSession) consumePending(ctx context.Context) {
 		aus, metadata = s.h264Dep.PushForRelay(pkt)
 	}
 
-	if !pkt.Marker && len(s.pending) < maxPendingRelayPackets {
+	// Keep every frame that can fit the replay cache intact. A large IDR
+	// can span hundreds of fragments before the decoder can identify it.
+	if !pkt.Marker && len(s.pending) < rtsp.MaxRelayGOPPackets {
 		return
 	}
 	// FFmpeg assigns a separately marked trailing SEI's timestamp to

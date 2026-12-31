@@ -19,8 +19,9 @@ import (
 // incoming live packets, even when the entire cached GOP is queued at once.
 const (
 	relayWriteQueueSize = 4096
-	maxRelayGOPPackets  = relayWriteQueueSize / 2
-	maxRelayGOPAge      = 4 * time.Second
+	// MaxRelayGOPPackets bounds both pending frame assembly and startup replay.
+	MaxRelayGOPPackets = relayWriteQueueSize / 2
+	maxRelayGOPAge     = 4 * time.Second
 )
 
 type relayPacket struct {
@@ -103,7 +104,7 @@ func (g *relayGOP) append(p relayPacket, keyframe bool, now time.Time) {
 		return
 	}
 	video := p.media.Type == description.MediaTypeVideo
-	if len(g.packets) == maxRelayGOPPackets || g.expired(now) ||
+	if len(g.packets) == MaxRelayGOPPackets || g.expired(now) ||
 		(video && !keyframe && p.packet.SequenceNumber != g.nextVideoSeq) {
 		// A partial GOP cannot seed a decoder. Resume at the next keyframe.
 		g.reset()

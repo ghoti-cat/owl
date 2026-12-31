@@ -104,11 +104,11 @@ func TestRelayGOPBoundaries(t *testing.T) {
 	push(3, false)
 	check(0)
 
-	for i := range maxRelayGOPPackets {
+	for i := range MaxRelayGOPPackets {
 		push(uint16(i), i == 0)
 	}
-	check(maxRelayGOPPackets)
-	push(maxRelayGOPPackets, false)
+	check(MaxRelayGOPPackets)
+	push(MaxRelayGOPPackets, false)
 	check(0)
 
 	push(5, true)
