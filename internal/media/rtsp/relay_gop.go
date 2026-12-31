@@ -33,27 +33,55 @@ type relayPacket struct {
 // the new source's first packet, then preserve all source deltas, including
 // missing packets, reordered presentation timestamps and natural wraps.
 type relayTimeline struct {
-	lastSent           time.Time
+	lastSent, lastNTP  time.Time
 	lastTS, tsOffset   uint32
 	lastSeq, seqOffset uint16
 	restart            bool
 }
 
-func (t *relayTimeline) translate(pkt *rtp.Packet, now time.Time, rate int) {
+func (t *relayTimeline) translate(pkt *rtp.Packet, now time.Time, rate int) time.Time {
 	if t.restart {
 		if !t.lastSent.IsZero() {
 			elapsed := max(int64(now.Sub(t.lastSent).Seconds()*float64(rate)), 1)
 			t.seqOffset = t.lastSeq + 1 - pkt.SequenceNumber
 			t.tsOffset = t.lastTS + uint32(elapsed) - pkt.Timestamp
 		}
+		t.lastNTP = time.Time{}
 		t.restart = false
 	}
 	pkt.SequenceNumber += t.seqOffset
 	pkt.Timestamp += t.tsOffset
+	t.lastNTP = t.reportTime(pkt.Timestamp, now, rate)
 	t.lastSent, t.lastSeq, t.lastTS = now, pkt.SequenceNumber, pkt.Timestamp
+	return t.lastNTP
+}
+
+// reportTime maps the media clock to the wall clock for RTCP sender reports.
+// Packet arrival jitter and AAC encoder bursts otherwise appear as sudden
+// clock changes, making receivers assign a previous DTS to the next sample.
+func (t *relayTimeline) reportTime(ts uint32, now time.Time, rate int) time.Time {
+	if t.lastNTP.IsZero() || rate <= 0 {
+		return now
+	}
+	// A signed delta preserves both timestamp wraps and B-frame reordering.
+	step := time.Duration(int32(ts-t.lastTS)) * time.Second / time.Duration(rate)
+	if step == 0 {
+		return t.lastNTP
+	}
+	elapsed := now.Sub(t.lastSent)
+	if step.Abs() > 2*time.Second && (step-elapsed).Abs() > 2*time.Second {
+		// The source reset its clock without opening a new connection.
+		return now
+	}
+	// Follow slow clock drift by at most 1 ms/s of wall time. Even a burst
+	// after a pause must not undo a sample's progress in a single report.
+	predicted := t.lastNTP.Add(step)
+	limit := min(max(elapsed, 0), time.Second) / 1000
+	return predicted.Add(min(max(now.Sub(predicted), -limit), limit))
 }
 
 type relayGOP struct {
+	startedAt    time.Time
 	packets      []relayPacket
 	nextVideoSeq uint16
 }
@@ -64,17 +92,18 @@ func (g *relayGOP) reset() {
 }
 
 func (g *relayGOP) expired(now time.Time) bool {
-	return len(g.packets) > 0 && now.Sub(g.packets[0].ntp) > maxRelayGOPAge
+	return len(g.packets) > 0 && now.Sub(g.startedAt) > maxRelayGOPAge
 }
 
-func (g *relayGOP) append(p relayPacket, keyframe bool) {
+func (g *relayGOP) append(p relayPacket, keyframe bool, now time.Time) {
 	if keyframe {
 		g.reset()
+		g.startedAt = now
 	} else if len(g.packets) == 0 {
 		return
 	}
 	video := p.media.Type == description.MediaTypeVideo
-	if len(g.packets) == maxRelayGOPPackets || g.expired(p.ntp) ||
+	if len(g.packets) == maxRelayGOPPackets || g.expired(now) ||
 		(video && !keyframe && p.packet.SequenceNumber != g.nextVideoSeq) {
 		// A partial GOP cannot seed a decoder. Resume at the next keyframe.
 		g.reset()
@@ -111,13 +140,13 @@ func (e *relayStreamEntry) writeRTP(media *description.Media, raw []byte, now ti
 		timeline = &e.audio
 	}
 	next := *timeline
-	next.translate(&pkt, now, media.Formats[0].ClockRate())
-	if err := e.stream.WritePacketRTPWithNTP(media, &pkt, now); err != nil {
+	reportTime := next.translate(&pkt, now, media.Formats[0].ClockRate())
+	if err := e.stream.WritePacketRTPWithNTP(media, &pkt, reportTime); err != nil {
 		e.gop.reset()
 		return
 	}
 	*timeline = next
-	e.gop.append(relayPacket{media, pkt, now}, keyframe)
+	e.gop.append(relayPacket{media, pkt, reportTime}, keyframe, now)
 }
 
 // finishPlay releases the lock taken in OnPlay. Only enqueue into the joining

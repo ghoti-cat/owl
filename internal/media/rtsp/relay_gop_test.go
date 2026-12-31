@@ -43,12 +43,50 @@ func TestRelayTimelineReconnect(t *testing.T) {
 	check(&audio, 16000, 1, 0, 13, 4825) // no measurable delay
 }
 
+func TestRelayReportTime(t *testing.T) {
+	start := time.Unix(100, 0)
+	var video, audio relayTimeline
+	// The same encoder emits steady 64 ms AAC frames in irregular batches.
+	// Include a pause and catch-up, plus a small persistent clock error.
+	for i := range 480 {
+		mediaTime := time.Duration(i) * 64 * time.Millisecond
+		arrival := time.Duration(i/4)*256*time.Millisecond + mediaTime/2000
+		if i >= 80 && i < 104 {
+			arrival = 104 * 64 * time.Millisecond
+		}
+		pkt := rtp.Packet{Timestamp: uint32(i * 1024)}
+		report := audio.translate(&pkt, start.Add(arrival), 16000)
+		if drift := report.Sub(start.Add(mediaTime)); drift.Abs() > arrival/1000 || pkt.Timestamp != uint32(i*1024) {
+			t.Fatalf("sample %d: offset %s at %s, RTP time %d", i, drift, arrival, pkt.Timestamp)
+		}
+	}
+	// Repeated fragments, wrap and reordered pictures retain their media
+	// times even when all packets reach the relay in the same burst.
+	for _, delta := range []int32{0, 9000, 9000, 3000, 6000, 12000} {
+		pkt := rtp.Packet{Timestamp: uint32(delta - 4500)}
+		got := video.translate(&pkt, start, 90000)
+		want := start.Add(time.Duration(delta) * time.Second / 90000)
+		if got.Sub(want).Abs() > time.Nanosecond {
+			t.Fatalf("RTP delta %d: got %s, want %s", delta, got, want)
+		}
+	}
+	reset := start.Add(time.Second)
+	if got := video.translate(&rtp.Packet{Timestamp: 9000000}, reset, 90000); !got.Equal(reset) {
+		t.Fatalf("failed to anchor a discontinuous source at %s: %s", reset, got)
+	}
+	audio.restart = true
+	resumed := start.Add(time.Minute)
+	if got := audio.translate(&rtp.Packet{}, resumed, 16000); !got.Equal(resumed) {
+		t.Fatalf("failed to anchor reconnected audio at %s: %s", resumed, got)
+	}
+}
+
 func TestRelayGOPBoundaries(t *testing.T) {
 	var g relayGOP
 	video := &description.Media{Type: description.MediaTypeVideo}
 	now := time.Now()
 	push := func(seq uint16, key bool) {
-		g.append(relayPacket{media: video, packet: rtp.Packet{Header: rtp.Header{SequenceNumber: seq}}, ntp: now}, key)
+		g.append(relayPacket{media: video, packet: rtp.Packet{Header: rtp.Header{SequenceNumber: seq}}, ntp: now.Add(-time.Minute)}, key, now)
 	}
 	check := func(n int) {
 		t.Helper()
