@@ -138,12 +138,15 @@ func (s *Store) CreateRecordingSegment(ctx context.Context, rec Recording) (Reco
 		created, err = getRecording(ctx, tx, rec.ID)
 		return err
 	})
+	if err == nil {
+		s.invalidateStorageRoots()
+	}
 	return created, err
 }
 
 // FinalizeRecordingSegment marks an open recording segment as completed (or
-// corrupted) with its final end time, duration, and byte size.
-func (s *Store) FinalizeRecordingSegment(ctx context.Context, id string, endedAt time.Time, durationMS, sizeBytes int64, status string) (Recording, error) {
+// corrupted) with its final end time, duration, byte size and optional seek index.
+func (s *Store) FinalizeRecordingSegment(ctx context.Context, id string, endedAt time.Time, durationMS, sizeBytes int64, status string, seekIndex []byte) (Recording, error) {
 	if status == "" {
 		status = RecordingCompleted
 	}
@@ -172,10 +175,29 @@ func (s *Store) FinalizeRecordingSegment(ctx context.Context, id string, endedAt
 		if err != nil {
 			return fmt.Errorf("finalize recording segment: %w", err)
 		}
+		if status == RecordingCompleted && len(seekIndex) > 0 {
+			_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO recording_playback (recording_id, seek_index) VALUES (?, ?)`, id, seekIndex)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM recording_playback WHERE recording_id = ?`, id)
+		}
+		if err != nil {
+			return fmt.Errorf("save recording seek index: %w", err)
+		}
 		updated, err = getRecording(ctx, tx, id)
 		return err
 	})
 	return updated, err
+}
+
+// RecordingSeekIndex loads playback data only on explicit seeks. Older or
+// recovered segments can lack an index and still be playable.
+func (s *Store) RecordingSeekIndex(ctx context.Context, id string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT seek_index FROM recording_playback WHERE recording_id = ?`, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return data, err
 }
 
 type pendingRecording struct {
@@ -191,6 +213,7 @@ type recoveryOutcome struct {
 	endedAt    time.Time
 	durationMS int64
 	sizeBytes  int64
+	seekIndex  []byte
 }
 
 func inspectPendingRecording(p pendingRecording, now time.Time) (recoveryOutcome, error) {
@@ -210,7 +233,7 @@ func inspectPendingRecording(p pendingRecording, now time.Time) (recoveryOutcome
 		return recoveryOutcome{}, errors.New("recording is not a regular file")
 	}
 
-	repairedSize, durationMS, validFragments, err := inspectAndRepairFMP4(p.path)
+	repairedSize, durationMS, validFragments, seekIndex, err := inspectAndRepairFMP4(p.path)
 	if err != nil {
 		return recoveryOutcome{}, err
 	}
@@ -229,6 +252,7 @@ func inspectPendingRecording(p pendingRecording, now time.Time) (recoveryOutcome
 		endedAt:    p.startedAt.Add(time.Duration(durationMS) * time.Millisecond),
 		durationMS: durationMS,
 		sizeBytes:  repairedSize,
+		seekIndex:  seekIndex,
 	}, nil
 }
 
@@ -275,6 +299,11 @@ func (s *Store) RecoverInterruptedRecordings(ctx context.Context) (int, int, err
 			if o.status == RecordingCorrupted {
 				corrupted++
 				continue
+			}
+			if len(o.seekIndex) > 0 {
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO recording_playback (recording_id, seek_index) VALUES (?, ?)`, o.id, o.seekIndex); err != nil {
+					return fmt.Errorf("save recovered recording seek index: %w", err)
+				}
 			}
 			if _, err := s.enqueueRecordingBackupsTx(ctx, tx, o.id); err != nil {
 				return err
@@ -329,8 +358,15 @@ func (s *Store) ListRecordings(ctx context.Context, f RecordingFilter) ([]Record
 	var conds []string
 	var args []any
 	if cid := strings.TrimSpace(f.CameraID); cid != "" {
-		conds = append(conds, "(r.camera_id = ? OR c.slug = ?)")
-		args = append(args, cid, cid)
+		camID, found, err := resolveCameraID(ctx, s.db, cid)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !found {
+			return []Recording{}, 0, nil
+		}
+		conds = append(conds, "r.camera_id = ?")
+		args = append(args, camID)
 	}
 	if status := strings.TrimSpace(f.Status); status != "" {
 		conds = append(conds, "r.status = ?")
@@ -429,6 +465,9 @@ func (s *Store) DeleteRecording(ctx context.Context, id string) (Recording, erro
 		removed = rec
 		return nil
 	})
+	if err == nil {
+		s.invalidateStorageRoots()
+	}
 	return removed, err
 }
 
@@ -481,6 +520,15 @@ func RecordingStorageRoot(recPath, cameraID string) (string, bool) {
 // ListRecordingStorageRoots returns the sorted distinct storage root directories
 // referenced by cataloged recording segments.
 func (s *Store) ListRecordingStorageRoots(ctx context.Context) ([]string, error) {
+	s.storageRootsMu.Lock()
+	if s.storageRootsValid {
+		cached := slices.Clone(s.storageRoots)
+		s.storageRootsMu.Unlock()
+		return cached, nil
+	}
+	gen := s.storageRootsGen
+	s.storageRootsMu.Unlock()
+
 	rows, err := s.db.QueryContext(ctx, `SELECT path, camera_id FROM recordings`)
 	if err != nil {
 		return nil, err
@@ -505,6 +553,13 @@ func (s *Store) ListRecordingStorageRoots(ctx context.Context) ([]string, error)
 		roots = append(roots, r)
 	}
 	slices.Sort(roots)
+
+	s.storageRootsMu.Lock()
+	if s.storageRootsGen == gen {
+		s.storageRoots = slices.Clone(roots)
+		s.storageRootsValid = true
+	}
+	s.storageRootsMu.Unlock()
 	return roots, nil
 }
 
@@ -855,5 +910,6 @@ func (s *Store) EvictRecordingWithEvents(ctx context.Context, recordingID string
 	if err != nil {
 		return Recording{}, nil, 0, err
 	}
+	s.invalidateStorageRoots()
 	return rec, snapshotPaths, deletedEvents, nil
 }

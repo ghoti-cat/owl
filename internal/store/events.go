@@ -122,8 +122,15 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, er
 	var conds []string
 	var args []any
 	if cid := strings.TrimSpace(f.CameraID); cid != "" {
-		conds = append(conds, "(e.camera_id = ? OR c.slug = ?)")
-		args = append(args, cid, cid)
+		camID, found, err := resolveCameraID(ctx, s.db, cid)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !found {
+			return []Event{}, 0, nil
+		}
+		conds = append(conds, "e.camera_id = ?")
+		args = append(args, camID)
 	}
 	if typ := strings.TrimSpace(f.Type); typ != "" {
 		conds = append(conds, "e.type = ?")

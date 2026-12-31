@@ -32,6 +32,7 @@ const (
 	defaultStreamTokTTL       = 15 * time.Minute
 	eventSnapshotTimeout      = 5 * time.Second
 	maxEventSnapshotCacheSize = 1024
+	recordingInitCacheSize    = 256
 	loginRateLimitCacheSize   = 2048
 	loginRateLimitTTL         = 15 * time.Minute
 	defaultLoginRateLimit     = rate.Limit(5)
@@ -110,6 +111,9 @@ type Server struct {
 	eventSnapMu         sync.Mutex
 	lastEventSnapshotAt *lru.Cache[string, time.Time]
 
+	recordingInitMu    sync.Mutex
+	recordingInitCache *lru.Cache[string, cachedRecordingInit]
+
 	loginRateMu    sync.Mutex
 	loginLimiters  *expirable.LRU[string, *rate.Limiter]
 	loginRateLimit rate.Limit
@@ -167,6 +171,7 @@ func New(st *store.Store, hub *media.Hub, cfg config.Config, opts Options) *Serv
 	}
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 	eventSnapCache, _ := lru.New[string, time.Time](maxEventSnapshotCacheSize)
+	recordingInitCache, _ := lru.New[string, cachedRecordingInit](recordingInitCacheSize)
 
 	s := &Server{
 		store:                 st,
@@ -186,6 +191,7 @@ func New(st *store.Store, hub *media.Hub, cfg config.Config, opts Options) *Serv
 		streamCtx:             streamCtx,
 		streamCancel:          streamCancel,
 		lastEventSnapshotAt:   eventSnapCache,
+		recordingInitCache:    recordingInitCache,
 		loginLimiters:         expirable.NewLRU[string, *rate.Limiter](loginRateLimitCacheSize, nil, loginRateLimitTTL),
 		loginRateLimit:        defaultLoginRateLimit,
 		loginRateBurst:        defaultLoginRateBurst,

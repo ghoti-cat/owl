@@ -179,8 +179,8 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
   const hasToken = Boolean(streamToken);
   const { id } = segment;
   const [nativeId, setNativeId] = useState<string | null>(null);
-  const availableMse = nativeId === id ? null : getMseConstructor();
-  const waitingForMedia = segment.status === 'recording' && !segment.duration_ms && !availableMse;
+  const mseCtor = nativeId === id ? null : getMseConstructor();
+  const waitingForMedia = segment.status === 'recording' && !segment.duration_ms && !mseCtor;
   const file = useMemo(() => {
     if (waitingForMedia) return;
     const { streamToken, segment } = latest.current;
@@ -194,6 +194,7 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
   const grew = file?.segment.status === 'recording' && segment.size_bytes > file.segment.size_bytes;
   const shouldPlay = isPlaying && !scrubbing;
   const [waitingAt, setWaitingAt] = useState<{ id: string; ms: number } | null>(null);
+  const [peerSeekNonce, setPeerSeekNonce] = useState(0);
   const heldFrame = useRef<HTMLCanvasElement>(null);
   const dispose = useRef<(() => void) | null>(null);
   const releaseFrame = useCallback(() => {
@@ -203,7 +204,6 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
     canvas.width = 0;
   }, []);
   useEffect(releaseFrame, [releaseFrame, seekNonce]);
-  const mseCtor = file?.segment.status === 'recording' ? availableMse : null;
 
   useEffect(
     () => () => {
@@ -221,8 +221,6 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
       el.currentTime = target;
       return;
     }
-    // Don't issue a new range request for every pixel of a timeline drag.
-    if (scrubbing) return;
     dispose.current?.();
     dispose.current = startGrowingPlayback(el, {
       mseCtor,
@@ -233,7 +231,7 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
       onComplete: () => latest.current.playback.onRefresh(),
       onFallback: () => setNativeId(id),
     });
-  }, [id, mseCtor, seekNonce, scrubbing]);
+  }, [id, mseCtor, seekNonce, peerSeekNonce]);
 
   // The decoder can drain before the catalog refresh that lists the next
   // file. Keep the last frame until we know whether to reopen or advance.
@@ -275,7 +273,9 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
     if (!el || !src) return;
     if (shouldPlay) {
       playVideo(el).catch((err: Error) => {
-        if (err.name !== 'AbortError' && el === videoRef.current) onFailure(id);
+        if (err.name === 'AbortError' || el !== videoRef.current) return;
+        if (mseCtor) setNativeId(id);
+        else onFailure(id);
       });
     } else {
       el.pause();
@@ -288,8 +288,18 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
     const el = videoRef.current;
     if (!el || isDriver || scrubbing || el.seeking || el.readyState < 2 || el.ended) return;
     const tolerance = shouldPlay ? Math.max(0.5, speed * 0.5) : 0.05;
-    if (Math.abs(el.currentTime - seekSec) > tolerance) el.currentTime = seekSec;
-  }, [isDriver, seekSec, scrubbing, shouldPlay, speed]);
+    if (Math.abs(el.currentTime - seekSec) <= tolerance) return;
+    if (!mseCtor || isBuffered(el.buffered, seekSec)) {
+      el.currentTime = seekSec;
+      return;
+    }
+    const ranges = el.buffered;
+    const behindBuffer = ranges.length > 0 && seekSec < ranges.start(0);
+    const farAhead = ranges.length > 0 && seekSec > ranges.end(ranges.length - 1) + 15;
+    if (behindBuffer || farAhead) {
+      setPeerSeekNonce((n) => n + 1);
+    }
+  }, [isDriver, mseCtor, seekSec, scrubbing, shouldPlay, speed]);
   useEffect(alignPeer, [alignPeer]);
 
   return (
@@ -320,6 +330,11 @@ function RecordingVideo({ segment, cameraName, seekSec, isDriver, playback }: Re
           el.playbackRate = speed;
           if (file && !mseCtor) onDuration(file.segment, el.duration);
           if (seekSecRef.current > 0) el.currentTime = seekSecRef.current;
+        }}
+        onDurationChange={({ currentTarget }) => {
+          // MSE learns the actual end of a short file at endOfStream.
+          if (mseCtor && segment.status === 'completed')
+            onDuration(segment, currentTarget.duration);
         }}
         onLoadedData={releaseFrame}
         onTimeUpdate={(event) => onTimeUpdate(segment, event.currentTarget)}

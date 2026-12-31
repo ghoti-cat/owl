@@ -82,6 +82,9 @@ function startPlayer(supported = true) {
   };
   return {
     recording,
+    playback,
+    video,
+    buffer,
     metadata,
     ranges,
     appended,
@@ -95,10 +98,62 @@ function startPlayer(supported = true) {
   };
 }
 
-describe('growing recording playback', () => {
+describe('recording range playback', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('starts a completed file at the requested GOP and reads the rest sequentially', async () => {
+    const player = startPlayer();
+    player.recording.status = 'completed';
+    Object.assign(player.playback, { init_data: 'AAEC', end_offset: 10 });
+    await vi.advanceTimersByTimeAsync(0);
+    await player.updateEnd();
+    expect(player.appended).toEqual([
+      [0, 1, 2],
+      [8, 9],
+    ]);
+    expect(player.ranges).toEqual(['bytes=8-9']);
+
+    player.buffer.buffered = { length: 1, start: () => 10, end: () => 10.3 };
+    await player.updateEnd();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(player.ranges).toEqual(['bytes=8-9']);
+    Object.defineProperty(player.video, 'paused', { value: false });
+    player.video.dispatchEvent(new Event('play'));
+    await vi.advanceTimersByTimeAsync(0);
+    await player.updateEnd();
+    expect(player.ranges).toEqual(['bytes=8-9', 'bytes=10-11']);
+    expect(player.metadata).toHaveBeenCalledOnce();
+    expect(player.endOfStream).toHaveBeenCalledOnce();
+    expect(player.onProgress).not.toHaveBeenCalled();
+    expect(player.onComplete).not.toHaveBeenCalled();
+    expect(player.onFallback).not.toHaveBeenCalled();
+    player.dispose();
+  });
+
+  it('waits for the first flushed fragment if the index still ends at the header', async () => {
+    const player = startPlayer();
+    player.recording.size_bytes = 3;
+    Object.assign(player.playback, { init_data: 'AAEC', offset: 3, end_offset: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+    await player.updateEnd();
+    expect(player.ranges).toEqual([]);
+    player.recording.size_bytes = 8;
+    await vi.advanceTimersToNextTimerAsync();
+    expect(player.ranges).toEqual(['bytes=3-7']);
+    expect(player.onFallback).not.toHaveBeenCalled();
+    player.dispose();
+  });
+
+  it('falls back to native playback when a completed recording cannot be indexed', async () => {
+    const player = startPlayer();
+    player.metadata.mockResolvedValueOnce({ ...player.recording, status: 'completed' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(player.onFallback).toHaveBeenCalledOnce();
+    expect(player.ranges).toEqual([]);
+    player.dispose();
   });
 
   it('appends initialization and the seek range once, waits for growth and drains the final bytes', async () => {
@@ -175,5 +230,71 @@ describe('growing recording playback', () => {
     expect(player.addSourceBuffer).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     player.dispose();
+  });
+
+  it('uses startSec while readyState is HAVE_METADATA and wakes immediately on seeking', async () => {
+    const player = startPlayer();
+    player.recording.status = 'completed';
+    player.recording.size_bytes = 20;
+    Object.assign(player.playback, { init_data: 'AAEC', offset: 8, end_offset: 10 });
+    Object.defineProperty(player.video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(player.video, 'readyState', { configurable: true, value: 1 });
+    player.video.currentTime = 0;
+
+    await vi.advanceTimersByTimeAsync(0);
+    await player.updateEnd();
+    expect(player.ranges).toEqual(['bytes=8-9']);
+
+    // Buffer covers [9, 25], which would look 25s ahead of currentTime=0 if readyState=1
+    // were trusted before loadedmetadata applied startSec=10.25. At startSec=10.25 ahead is 14.75s (>12s),
+    // so pump sleeps; seeking to 24.5s must wake prefetch immediately without waiting 500ms.
+    player.buffer.buffered = { length: 1, start: () => 9, end: () => 25 };
+    await player.updateEnd();
+    expect(player.ranges).toEqual(['bytes=8-9']);
+
+    Object.defineProperty(player.video, 'readyState', { configurable: true, value: 4 });
+    player.video.currentTime = 24.5;
+    player.video.dispatchEvent(new Event('seeking'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(player.ranges).toEqual(['bytes=8-9', 'bytes=10-19']);
+    player.dispose();
+  });
+
+  it('stops paused prefetch at 0s even when B-frames shift buffered.start slightly above 0', async () => {
+    const player = startPlayer();
+    player.recording.status = 'completed';
+    player.recording.size_bytes = 20;
+    Object.assign(player.playback, { init_data: 'AAEC', offset: 3, end_offset: 8 });
+    player.dispose();
+
+    const video = document.createElement('video');
+    const buffer = Object.assign(new EventTarget(), {
+      buffered: { length: 1, start: () => 0.067, end: () => 2.0 },
+      appendBuffer: vi.fn(),
+    });
+    class FakeMS extends EventTarget {
+      static readonly isTypeSupported = () => true;
+      addSourceBuffer = () => buffer;
+      endOfStream = vi.fn();
+      constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new Event('sourceopen')));
+      }
+    }
+    player.ranges.length = 0;
+    const dispose = startGrowingPlayback(video, {
+      id: 'rec-1',
+      mseCtor: FakeMS as unknown as typeof MediaSource,
+      startSec: 0,
+      getUrl: () => '/api/v1/recordings/rec-1/stream',
+      onProgress: vi.fn(),
+      onComplete: vi.fn(),
+      onFallback: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    buffer.dispatchEvent(new Event('updateend'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(player.ranges).toEqual([]);
+    dispose();
   });
 });

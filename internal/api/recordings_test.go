@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ type recordingDetail struct {
 	store.Recording
 	Playback *struct {
 		InitBytes int64  `json:"init_bytes"`
+		InitData  []byte `json:"init_data"`
+		EndOffset int64  `json:"end_offset"`
 		Offset    int64  `json:"offset"`
 		MimeCodec string `json:"mime_codec"`
 	} `json:"playback"`
@@ -128,7 +131,7 @@ func TestActiveRecordingPlaybackRanges(t *testing.T) {
 			t.Fatalf("invalid active recording detail: %+v", row)
 		}
 		p := row.Playback
-		if p == nil || !strings.HasPrefix(p.MimeCodec, "avc1.") || p.InitBytes <= 0 || p.Offset >= row.SizeBytes {
+		if p == nil || !strings.HasPrefix(p.MimeCodec, "avc1.") || p.InitBytes <= 0 || p.InitBytes != int64(len(p.InitData)) || p.Offset >= p.EndOffset || p.EndOffset > row.SizeBytes {
 			t.Fatalf("invalid playback metadata at %d ms: %+v", atMS, p)
 		}
 		if (atMS == 0 && p.Offset != p.InitBytes) || (atMS > 0 && p.Offset <= p.InitBytes) {
@@ -136,6 +139,88 @@ func TestActiveRecordingPlaybackRanges(t *testing.T) {
 		}
 		checkRange(0, p.InitBytes, "ftyp")
 		checkRange(p.Offset, row.SizeBytes, "moof")
+	}
+}
+
+func TestCompletedRecordingPlayback(t *testing.T) {
+	env := newTestEnv(t, nil, api.Options{})
+	rec := activeRecording(t, env)
+	env.hub.RemoveCamera(rec.CameraID)
+	data, err := os.ReadFile(rec.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/recordings/" + rec.ID
+	// The seek index and header must be available without touching the file.
+	if err := os.Rename(rec.Path, rec.Path+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(suffix string) recordingDetail {
+		t.Helper()
+		resp := env.doJSON(http.MethodGet, path+suffix, nil, env.adminHeaders())
+		return decodeBody[recordingDetail](t, resp)
+	}
+	plain := lookup("")
+	if plain.Status != store.RecordingCompleted || plain.Playback != nil || plain.SizeBytes != int64(len(data)) {
+		t.Fatalf("completed detail = %+v", plain)
+	}
+	first := lookup("?at_ms=0").Playback
+	next := lookup("?at_ms=150").Playback
+	if first == nil || next == nil || first.Offset != first.InitBytes || first.EndOffset != next.Offset || next.Offset <= first.Offset || next.EndOffset > plain.SizeBytes {
+		t.Fatalf("invalid adjacent GOPs: first=%+v next=%+v", first, next)
+	}
+	if !bytes.Equal(next.InitData, data[:first.Offset]) || !strings.HasPrefix(next.MimeCodec, "avc1.") {
+		t.Fatal("stored initialization differs from the recording")
+	}
+	if err := os.Rename(rec.Path+".offline", rec.Path); err != nil {
+		t.Fatal(err)
+	}
+	headers := env.adminHeaders()
+	headers["Range"] = fmt.Sprintf("bytes=%d-%d", next.Offset, next.EndOffset-1)
+	resp := env.doJSON(http.MethodGet, path+"/stream", nil, headers)
+	got, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusPartialContent || !bytes.Equal(got, data[next.Offset:next.EndOffset]) || len(got) < 8 || string(got[4:8]) != "moof" {
+		t.Fatalf("unexpected GOP range: status=%d len=%d err=%v", resp.StatusCode, len(got), err)
+	}
+	resp = env.doJSON(http.MethodDelete, path, nil, env.adminHeaders())
+	_ = resp.Body.Close()
+	index, err := env.store.RecordingSeekIndex(t.Context(), rec.ID)
+	if resp.StatusCode != http.StatusNoContent || err != nil || len(index) != 0 {
+		t.Fatalf("recording eviction: status=%d index=%d err=%v", resp.StatusCode, len(index), err)
+	}
+}
+
+func TestUnindexedCompletedRecordingPlaybackAndCache(t *testing.T) {
+	env := newTestEnv(t, nil, api.Options{})
+	rec := activeRecording(t, env)
+	env.hub.RemoveCamera(rec.CameraID)
+	done, err := env.store.GetRecording(t.Context(), rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strip the stored seek index to simulate a pre-upgrade recording.
+	if _, err := env.store.FinalizeRecordingSegment(t.Context(), done.ID, *done.EndedAt, done.DurationMS, done.SizeBytes, store.RecordingCompleted, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/recordings/" + done.ID
+	lookup := func(atMS int64) recordingDetail {
+		t.Helper()
+		resp := env.doJSON(http.MethodGet, fmt.Sprintf("%s?at_ms=%d", path, atMS), nil, env.adminHeaders())
+		return decodeBody[recordingDetail](t, resp)
+	}
+	first := lookup(150).Playback
+	if first == nil || first.InitBytes <= 0 || first.Offset < first.InitBytes || first.EndOffset <= first.Offset || !strings.HasPrefix(first.MimeCodec, "avc1.") {
+		t.Fatalf("unindexed first seek failed: %+v", first)
+	}
+	// Second seek hits the cached RecordingInit path (including at_ms=0).
+	atZero := lookup(0).Playback
+	if atZero == nil || atZero.Offset != first.InitBytes || !bytes.Equal(atZero.InitData, first.InitData) {
+		t.Fatalf("unindexed cached at_ms=0 seek failed: %+v", atZero)
+	}
+	again := lookup(150).Playback
+	if again == nil || again.Offset != first.Offset || again.EndOffset != first.EndOffset {
+		t.Fatalf("unindexed cached repeat seek mismatch: got %+v, want %+v", again, first)
 	}
 }
 
@@ -250,7 +335,7 @@ func TestDeleteRecordingRequiresFinalization(t *testing.T) {
 		}
 	}
 
-	if _, err := env.store.FinalizeRecordingSegment(ctx, rec.ID, rec.StartedAt.Add(time.Second), 1000, 7, store.RecordingCompleted); err != nil {
+	if _, err := env.store.FinalizeRecordingSegment(ctx, rec.ID, rec.StartedAt.Add(time.Second), 1000, 7, store.RecordingCompleted, nil); err != nil {
 		t.Fatal(err)
 	}
 	resp = env.doJSON(http.MethodDelete, path, nil, env.adminHeaders())

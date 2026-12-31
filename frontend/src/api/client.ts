@@ -283,7 +283,13 @@ export const api = {
   getRecording: (id: string, atMs?: number, signal?: AbortSignal) =>
     apiRequest<
       RecordingSegment & {
-        playback?: { init_bytes: number; offset: number; mime_codec: string };
+        playback?: {
+          init_bytes: number;
+          init_data?: string;
+          offset: number;
+          end_offset?: number;
+          mime_codec: string;
+        };
       }
     >(`/recordings/${encodePath(id)}${buildQuery({ at_ms: atMs })}`, { signal }),
   deleteRecording: (recordingId: string) =>

@@ -493,7 +493,7 @@ func TestRecordingsCrashRecoveryAndRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !active {
-			rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, baseTime.Add(-age+15*time.Minute), 900_000, size, RecordingCompleted)
+			rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, baseTime.Add(-age+15*time.Minute), 900_000, size, RecordingCompleted, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1411,7 +1411,7 @@ func TestMultiDiskRetentionPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		if status != RecordingActive {
-			rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, now.Add(-age+15*time.Minute), 900_000, size, status)
+			rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, now.Add(-age+15*time.Minute), 900_000, size, status, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1528,7 +1528,7 @@ func TestEvictRecordingWithEventsAndPruneOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec1, err = st.FinalizeRecordingSegment(ctx, rec1.ID, now.Add(-15*time.Minute), 900_000, 4096, RecordingCompleted)
+	rec1, err = st.FinalizeRecordingSegment(ctx, rec1.ID, now.Add(-15*time.Minute), 900_000, 4096, RecordingCompleted, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1538,7 +1538,7 @@ func TestEvictRecordingWithEventsAndPruneOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec2, err = st.FinalizeRecordingSegment(ctx, rec2.ID, now, 900_000, 4096, RecordingCompleted)
+	rec2, err = st.FinalizeRecordingSegment(ctx, rec2.ID, now, 900_000, 4096, RecordingCompleted, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1911,7 +1911,7 @@ func TestMultiDiskRetentionPlanSharedDeviceID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, now.Add(-age+15*time.Minute), 900_000, size, RecordingCompleted)
+		rec, err = st.FinalizeRecordingSegment(ctx, rec.ID, now.Add(-age+15*time.Minute), 900_000, size, RecordingCompleted, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

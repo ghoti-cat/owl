@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -43,11 +42,6 @@ type streamMeta struct {
 	height     int
 }
 
-type recordingKeyframe struct {
-	timeMS int64
-	offset int64
-}
-
 // segmentRecorder writes crash-safe fragmented MP4 segments and rotates on keyframes.
 type segmentRecorder struct {
 	recordingsDir     string
@@ -66,9 +60,7 @@ type segmentRecorder struct {
 	startedMono    time.Time
 	file           segmentFile
 	writtenBytes   int64
-	initData       []byte
-	mimeCodec      string
-	keyframes      []recordingKeyframe
+	index          recordingIndex
 	seq            uint32
 	hasBasePTS     bool
 	basePTS        uint64
@@ -177,7 +169,7 @@ func (r *segmentRecorder) rotateOnKeyframeLocked(now time.Time, initSeg []byte, 
 	if !r.active {
 		return false
 	}
-	initChanged := !bytes.Equal(r.initData, initSeg)
+	initChanged := !bytes.Equal(r.index.initData, initSeg)
 	durationReached := time.Since(r.startedMono) >= r.segmentDuration
 	triggerChanged := r.seg.Trigger != trigger
 	if initChanged || durationReached || triggerChanged {
@@ -310,25 +302,7 @@ func (r *segmentRecorder) playback(recordingID string, atMS int64) (RecordingPla
 	if !r.active || r.seg.ID != recordingID {
 		return RecordingPlaybackInfo{}, false
 	}
-	initBytes := int64(len(r.initData))
-	offset := initBytes
-	if atMS > 0 {
-		i := sort.Search(len(r.keyframes), func(i int) bool { return r.keyframes[i].timeMS > atMS }) - 1
-		// AAC covering the seek point can precede its video fragment in the file.
-		if r.seg.AudioCodec != "" {
-			i--
-		}
-		if i >= 0 {
-			offset = r.keyframes[i].offset
-		}
-	}
-	return RecordingPlaybackInfo{
-		InitBytes:  initBytes,
-		Offset:     offset,
-		DurationMS: videoDurationMS(r.flushedEndPTS),
-		SizeBytes:  r.writtenBytes,
-		MimeCodec:  r.mimeCodec,
-	}, true
+	return r.index.playback(atMS, videoDurationMS(r.flushedEndPTS), r.writtenBytes, r.seg.AudioCodec != ""), true
 }
 
 func videoDurationMS(endPTS uint64) int64 {
@@ -385,9 +359,9 @@ func (r *segmentRecorder) openSegmentLocked(ctx context.Context, now time.Time, 
 	r.file = f
 	r.writtenBytes = int64(n)
 	r.startedMono = time.Now()
-	r.initData = bytes.Clone(initSeg)
-	r.mimeCodec = meta.mimeCodec
-	r.keyframes = r.keyframes[:0]
+	r.index.initData = bytes.Clone(initSeg)
+	r.index.mimeCodec = meta.mimeCodec
+	r.index.keyframes = r.index.keyframes[:0]
 	r.seq = 0
 	r.hasBasePTS = false
 	r.basePTS = 0
@@ -483,7 +457,7 @@ func (r *segmentRecorder) flushPendingLocked(firePressure *func()) error {
 			return err
 		}
 		if keyframe {
-			r.keyframes = append(r.keyframes, recordingKeyframe{timeMS: videoDurationMS(r.pendingBase), offset: offset})
+			r.index.keyframes = append(r.index.keyframes, fmp4.SeekKeyframe{TimeMS: videoDurationMS(r.pendingBase), Offset: offset})
 		}
 		r.flushedEndPTS = candidateEndPTS
 	}
@@ -505,7 +479,7 @@ func (r *segmentRecorder) flushPendingAudioLocked(firePressure *func()) error {
 
 func (r *segmentRecorder) closeAfterWriteFailureLocked(preOffset int64) {
 	endedAt := time.Now().UTC()
-	initLen := int64(len(r.initData))
+	initLen := int64(len(r.index.initData))
 	hasMedia := preOffset > initLen
 
 	if r.file != nil {
@@ -528,9 +502,9 @@ func (r *segmentRecorder) closeAfterWriteFailureLocked(preOffset int64) {
 	r.flushedEndPTS = 0
 	r.pending = r.pending[:0]
 	r.pendingAudio = r.pendingAudio[:0]
-	r.initData = nil
 
 	if !hasMedia {
+		r.index.initData = nil
 		_ = os.Remove(seg.Path)
 		return
 	}
@@ -548,7 +522,7 @@ func (r *segmentRecorder) finalizeLocked(endedAt time.Time, firePressure *func()
 			return
 		}
 	}
-	initLen := int64(len(r.initData))
+	initLen := int64(len(r.index.initData))
 	writtenBytes := r.writtenBytes
 	hasMedia := writtenBytes > initLen
 
@@ -572,9 +546,9 @@ func (r *segmentRecorder) finalizeLocked(endedAt time.Time, firePressure *func()
 	r.flushedEndPTS = 0
 	r.pending = r.pending[:0]
 	r.pendingAudio = r.pendingAudio[:0]
-	r.initData = nil
 
 	if !hasMedia {
+		r.index.initData = nil
 		_ = os.Remove(seg.Path)
 		return
 	}
@@ -604,6 +578,8 @@ func (r *segmentRecorder) catalogCompletedLocked(seg SegmentRecord, sizeBytes in
 	}
 
 	completed := seg
+	completed.SeekIndex = r.index.marshal()
+	r.index.initData = nil
 	completed.EndedAt = endedAt
 	completed.DurationMS = durationMS
 	completed.SizeBytes = sizeBytes

@@ -82,12 +82,14 @@ type SegmentRecord struct {
 	EndedAt    time.Time
 	DurationMS int64
 	SizeBytes  int64
+	SeekIndex  []byte
 }
 
 // RecordingPlaybackInfo describes the init segment and a decodable byte range
-// [Offset, SizeBytes) of the active recording. DurationMS excludes buffered video.
+// [Offset, EndOffset) for the target, followed by sequential reads up to SizeBytes.
 type RecordingPlaybackInfo struct {
-	InitBytes  int64
+	InitData   []byte
+	EndOffset  int64
 	Offset     int64
 	DurationMS int64
 	SizeBytes  int64

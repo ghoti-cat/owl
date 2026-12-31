@@ -69,7 +69,7 @@ func (c *StoreCatalog) OnSegmentStarted(ctx context.Context, seg media.SegmentRe
 
 // OnSegmentCompleted finalizes a completed recording segment in SQLite and enqueues backups.
 func (c *StoreCatalog) OnSegmentCompleted(ctx context.Context, seg media.SegmentRecord) error {
-	_, err := c.st.FinalizeRecordingSegment(ctx, seg.ID, seg.EndedAt, seg.DurationMS, seg.SizeBytes, store.RecordingCompleted)
+	_, err := c.st.FinalizeRecordingSegment(ctx, seg.ID, seg.EndedAt, seg.DurationMS, seg.SizeBytes, store.RecordingCompleted, seg.SeekIndex)
 	if err != nil {
 		return err
 	}

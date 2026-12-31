@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -412,12 +413,19 @@ function trackDotColor(recordings: RecordingSegment[]): string {
   return recordings.some((seg) => seg.status === 'corrupted') ? '#fbbf24' : '#94a3b8';
 }
 
-function TrackRow({
+interface SegmentPress {
+  clientX: number;
+  start: number;
+  end: number;
+}
+
+const TrackRow = memo(function TrackRow({
   track,
   isMobile,
   windowStartMs,
   windowMs,
   selectedRecordingIds,
+  segmentPress,
   onSeekTimestamp,
 }: {
   track: TimelineTrack;
@@ -425,6 +433,7 @@ function TrackRow({
   windowStartMs: number;
   windowMs: number;
   selectedRecordingIds: Set<string>;
+  segmentPress: RefObject<SegmentPress | null>;
   onSeekTimestamp: (tsMs: number, segment?: RecordingSegment) => void;
 }) {
   const { t } = useI18n();
@@ -470,17 +479,21 @@ function TrackRow({
               type="button"
               aria-label={`${playable ? t('recordings.play') : status} ${startClock}`}
               aria-disabled={!playable}
-              onPointerDown={playable ? undefined : (event) => event.stopPropagation()}
+              onPointerDown={(event) => {
+                if (!playable) return event.stopPropagation();
+                if (event.button !== 0 || !event.isPrimary) return;
+                // Even a sub-pixel recording has a one-pixel hit area. A tap
+                // should land inside that clip even at the widest zoom.
+                segmentPress.current = {
+                  clientX: event.clientX,
+                  start: clampedStart,
+                  end: clampedEnd,
+                };
+              }}
               onClick={(event) => {
                 event.stopPropagation();
-                if (!playable) return;
-                const rect = event.currentTarget.getBoundingClientRect();
-                const ratio =
-                  rect.width > 0
-                    ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-                    : 0;
-                const ts = Math.round(clampedStart + ratio * (clampedEnd - clampedStart));
-                onSeekTimestamp(Math.min(ts, clampedEnd - 1), seg);
+                // Keyboard activation has no pointer release.
+                if (playable && !event.detail) onSeekTimestamp(clampedStart, seg);
               }}
               sx={{
                 position: 'absolute',
@@ -581,7 +594,7 @@ function TrackRow({
       })}
     </Box>
   );
-}
+});
 
 export function RecordingTimeline({
   timeline,
@@ -597,12 +610,25 @@ export function RecordingTimeline({
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const { dayStartMs, view, setView, windowStartMs, windowEndMs } = timeline;
   const { windowMs, offsetMs } = view;
-  const [dragging, setDragging] = useState(false);
+  const scrubSource = useRef<number | 'slider' | null>(null);
+  const segmentPress = useRef<SegmentPress | null>(null);
   const [dragMs, setDragMs] = useState<number | null>(null);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<TimelineView>(view);
   viewRef.current = view;
+  const onScrubEndRef = useRef(onScrubEnd);
+  onScrubEndRef.current = onScrubEnd;
+
+  useEffect(
+    () => () => {
+      if (scrubSource.current !== null) {
+        scrubSource.current = null;
+        onScrubEndRef.current?.();
+      }
+    },
+    [],
+  );
 
   useTimelineGestures(surfaceRef, viewRef, setView);
 
@@ -610,7 +636,8 @@ export function RecordingTimeline({
   const activePreset = findMatchingPreset(windowMs);
   const includeTickSeconds = windowMs < 2 * HOUR_MS;
 
-  const activeMs = dragging && dragMs !== null ? dragMs : playheadMs;
+  const dragging = dragMs !== null;
+  const activeMs = dragMs ?? playheadMs;
   const playheadPct =
     activeMs !== null && activeMs >= windowStartMs && activeMs <= windowEndMs
       ? ((activeMs - windowStartMs) / windowMs) * 100
@@ -682,43 +709,52 @@ export function RecordingTimeline({
 
   const timestampFromClientX = (clientX: number): number => {
     const rect = surfaceRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || !Number.isFinite(clientX)) return windowStartMs;
-    const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
-    return Math.round(windowStartMs + ratio * windowMs);
+    const ratio =
+      rect && rect.width > 0 && Number.isFinite(clientX)
+        ? clamp((clientX - rect.left) / rect.width, 0, 1)
+        : 0;
+    const ts = Math.round(windowStartMs + ratio * windowMs);
+    const press = segmentPress.current;
+    return press && Math.abs(clientX - press.clientX) <= 2
+      ? clamp(ts, press.start, press.end - 1)
+      : ts;
+  };
+
+  // Keep every camera on its current file until the user releases the scrubber.
+  const previewScrub = (source: number | 'slider', ts: number) => {
+    if (scrubSource.current === null) {
+      scrubSource.current = source;
+      setHoverMs(null);
+      onScrubStart?.();
+    }
+    if (scrubSource.current === source) setDragMs(ts);
+  };
+
+  const finishScrub = (source: number | 'slider', ts?: number) => {
+    if (scrubSource.current !== source) return;
+    scrubSource.current = null;
+    segmentPress.current = null;
+    setDragMs(null);
+    if (ts !== undefined) onSeekTimestamp(ts);
+    onScrubEnd?.();
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (e.pointerType === 'touch' && !e.isPrimary) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    const ts = timestampFromClientX(e.clientX);
-    setDragging(true);
-    setDragMs(ts);
-    setHoverMs(null);
-    onScrubStart?.();
-    onSeekTimestamp(ts);
+    previewScrub(e.pointerId, timestampFromClientX(e.clientX));
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const ts = timestampFromClientX(e.clientX);
-    if (dragging) {
-      setDragMs(ts);
-      onSeekTimestamp(ts);
-      return;
+    if (scrubSource.current === e.pointerId) {
+      if (segmentPress.current && Math.abs(e.clientX - segmentPress.current.clientX) > 2) {
+        segmentPress.current = null;
+      }
+      setDragMs(timestampFromClientX(e.clientX));
+    } else if (scrubSource.current === null && e.pointerType !== 'touch') {
+      setHoverMs(timestampFromClientX(e.clientX));
     }
-    if (e.pointerType !== 'touch') {
-      setHoverMs(ts);
-    }
-  };
-
-  const finishScrub = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    setDragging(false);
-    setDragMs(null);
-    onScrubEnd?.();
   };
 
   return (
@@ -853,8 +889,14 @@ export function RecordingTimeline({
           data-offset-ms={Math.round(offsetMs)}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={finishScrub}
-          onPointerCancel={finishScrub}
+          onPointerUp={(e) => finishScrub(e.pointerId, timestampFromClientX(e.clientX))}
+          onPointerCancel={(e) => finishScrub(e.pointerId)}
+          onLostPointerCapture={(e) => finishScrub(e.pointerId)}
+          onTouchStart={(e) => {
+            if (e.touches.length > 1 && typeof scrubSource.current === 'number') {
+              finishScrub(scrubSource.current);
+            }
+          }}
           onPointerLeave={() => setHoverMs(null)}
           sx={{
             position: 'relative',
@@ -915,6 +957,7 @@ export function RecordingTimeline({
                     windowStartMs={windowStartMs}
                     windowMs={windowMs}
                     selectedRecordingIds={selectedRecordingIds}
+                    segmentPress={segmentPress}
                     onSeekTimestamp={onSeekTimestamp}
                   />
                 </Box>
@@ -942,10 +985,12 @@ export function RecordingTimeline({
         getAriaValueText={(val) => formatClock(val)}
         valueLabelDisplay="auto"
         valueLabelFormat={(val) => formatClock(val)}
-        onChange={(_, val) => {
-          const nextMs = Array.isArray(val) ? (val[0] ?? windowStartMs) : val;
-          onSeekTimestamp(nextMs);
-        }}
+        onChange={(_, val) =>
+          previewScrub('slider', Array.isArray(val) ? (val[0] ?? windowStartMs) : val)
+        }
+        onChangeCommitted={(_, val) => finishScrub('slider', Array.isArray(val) ? val[0] : val)}
+        onPointerCancel={() => finishScrub('slider')}
+        onTouchCancel={() => finishScrub('slider')}
         sx={{
           py: isMobile ? 1.25 : 0.75,
           mt: 0.25,

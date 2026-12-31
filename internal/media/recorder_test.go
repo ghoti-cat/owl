@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -100,7 +101,8 @@ func TestRecordingPlaybackIndexesOnlyFlushedKeyframes(t *testing.T) {
 		return info
 	}
 	init := lookup(0)
-	if init.InitBytes <= 0 || init.SizeBytes != init.InitBytes || init.Offset != init.InitBytes || init.DurationMS != 0 || init.MimeCodec != "avc1.42E01E" {
+	initSize := int64(len(init.InitData))
+	if initSize <= 0 || init.SizeBytes != initSize || init.Offset != initSize || init.DurationMS != 0 || init.MimeCodec != "avc1.42E01E" {
 		t.Fatalf("unexpected init-only playback info: %+v", init)
 	}
 	if _, ok := hub.RecordingPlayback(seg.CameraID, "other", 0); ok {
@@ -108,7 +110,7 @@ func TestRecordingPlaybackIndexesOnlyFlushedKeyframes(t *testing.T) {
 	}
 	emit(gopSize)
 	first := lookup(2 * gopMS)
-	if first.DurationMS != gopMS || first.SizeBytes <= init.SizeBytes || first.Offset != init.InitBytes {
+	if first.DurationMS != gopMS || first.SizeBytes <= init.SizeBytes || first.Offset != initSize {
 		t.Fatalf("delta fragment or pending keyframe indexed as a seek point: %+v", first)
 	}
 	emit(maxPendingSamples - 1)
@@ -116,7 +118,7 @@ func TestRecordingPlaybackIndexesOnlyFlushedKeyframes(t *testing.T) {
 	if second.Offset != first.SizeBytes || second.SizeBytes <= first.SizeBytes || second.DurationMS != gopMS+maxPendingSamples*40 {
 		t.Fatalf("unexpected second GOP offset or bounds: %+v after %+v", second, first)
 	}
-	if lookup(gopMS-1).Offset != init.InitBytes || lookup(-1).Offset != init.InitBytes || lookup(10*gopMS).Offset != second.Offset {
+	if lookup(gopMS-1).Offset != initSize || lookup(-1).Offset != initSize || lookup(10*gopMS).Offset != second.Offset {
 		t.Fatal("seek must start on the last available keyframe at or before the target")
 	}
 	data, err := os.ReadFile(seg.Path)
@@ -136,8 +138,27 @@ func TestRecordingPlaybackIndexesOnlyFlushedKeyframes(t *testing.T) {
 		t.Fatal("rotated segment still returned playback info")
 	}
 	next, ok := hub.RecordingPlayback(seg.CameraID, cat.started[1].ID, gopMS)
-	if !ok || next != init {
+	if !ok || next.Offset != init.Offset || next.SizeBytes != init.SizeBytes || next.DurationMS != 0 || !bytes.Equal(next.InitData, init.InitData) {
 		t.Fatalf("old keyframe index survived rotation: %+v", next)
+	}
+	// Finishing the next GOP must not change the previous file's seek points.
+	emit(gopSize)
+	done := cat.completedCopy()[0]
+	for _, tt := range []struct{ at, offset, end int64 }{
+		{0, initSize, first.SizeBytes},
+		{gopMS - 1, initSize, first.SizeBytes},
+		{gopMS, first.SizeBytes, done.SizeBytes},
+		{10 * gopMS, first.SizeBytes, done.SizeBytes},
+	} {
+		p, ok := PlaybackFromIndex(done.SeekIndex, tt.at, done.DurationMS, done.SizeBytes, false)
+		if !ok || p.Offset != tt.offset || p.EndOffset != tt.end || p.MimeCodec != init.MimeCodec || !bytes.Equal(p.InitData, init.InitData) {
+			t.Errorf("completed range at %d ms = %d:%d, want %d:%d", tt.at, p.Offset, p.EndOffset, tt.offset, tt.end)
+		}
+	}
+	for i := range done.SeekIndex {
+		if _, ok := PlaybackFromIndex(done.SeekIndex[:i], gopMS, done.DurationMS, done.SizeBytes, false); ok {
+			t.Fatalf("accepted truncated seek index of length %d", i)
+		}
 	}
 }
 
@@ -158,8 +179,14 @@ func TestRecordingPlaybackIncludesAudioPreroll(t *testing.T) {
 	seg := cat.started[0]
 	// Seeking inside the third GOP must include the preceding video and AAC.
 	info, ok := hub.RecordingPlayback(seg.CameraID, seg.ID, 180)
-	if !ok || info.MimeCodec != "avc1.42E01E, mp4a.40.2" || info.DurationMS != 240 || info.Offset != firstEnd || firstEnd <= info.InitBytes {
+	if !ok || info.MimeCodec != "avc1.42E01E, mp4a.40.2" || info.DurationMS != 240 || info.Offset != firstEnd || firstEnd <= int64(len(info.InitData)) {
 		t.Fatalf("unexpected audio preroll: %+v, first GOP ends at %d", info, firstEnd)
+	}
+	main.recorder.Finalize()
+	done := cat.completedCopy()[0]
+	p, ok := PlaybackFromIndex(done.SeekIndex, 180, done.DurationMS, done.SizeBytes, true)
+	if !ok || p.Offset != info.Offset || p.EndOffset != info.SizeBytes || p.MimeCodec != info.MimeCodec {
+		t.Fatalf("completed audio preroll = %d:%d, want %d:%d", p.Offset, p.EndOffset, info.Offset, info.SizeBytes)
 	}
 }
 

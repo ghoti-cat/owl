@@ -609,7 +609,7 @@ func (s *Store) UpdateCamera(ctx context.Context, idOrSlug string, upd CameraUpd
 
 // DeleteCamera removes a camera and cascades deletion to its recordings and events.
 func (s *Store) DeleteCamera(ctx context.Context, idOrSlug string) error {
-	return s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		cam, err := getCamera(ctx, tx, strings.TrimSpace(idOrSlug))
 		if err != nil {
 			return err
@@ -617,4 +617,8 @@ func (s *Store) DeleteCamera(ctx context.Context, idOrSlug string) error {
 		_, err = tx.ExecContext(ctx, `DELETE FROM cameras WHERE id = ?`, cam.ID)
 		return err
 	})
+	if err == nil {
+		s.invalidateStorageRoots()
+	}
+	return err
 }

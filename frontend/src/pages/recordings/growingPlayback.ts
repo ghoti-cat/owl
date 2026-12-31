@@ -13,6 +13,7 @@ interface GrowingPlaybackOptions {
 }
 
 const CHUNK_BYTES = 2 * 1024 * 1024;
+const PROBE_BYTES = 512 * 1024;
 
 // The recording is already fragmented MP4. Keep one decoder open across
 // writes and only request byte ranges the recorder has finished writing.
@@ -59,55 +60,110 @@ export function startGrowingPlayback(video: HTMLVideoElement, options: GrowingPl
     if (!mseCtor.isTypeSupported(mime)) return fallback();
 
     const buffer = source.addSourceBuffer(mime);
-    // An unbounded MediaSource has no seekable range before the first
-    // fragment arrives. Make the requested position seekable from metadata.
-    if (rec.duration_ms > 0) source.setLiveSeekableRange?.(0, rec.duration_ms / 1000);
-    let offset = playback.offset;
-    onProgress(rec);
+    // Make the target seekable before the first media fragment arrives.
+    const growing = rec.status === 'recording';
+    if (growing) {
+      if (rec.duration_ms > 0) source.setLiveSeekableRange?.(0, rec.duration_ms / 1000);
+      onProgress(rec);
+    } else {
+      source.duration = rec.duration_ms / 1000;
+    }
+    const initBytes = playback.init_bytes;
+    const startOffset = playback.offset;
+    let offset = startOffset;
+    let busy = false;
+    // Fetch just the target GOP (plus audio preroll) before switching to
+    // larger sequential reads. Older files only provide a start offset.
+    const firstEnd =
+      playback.end_offset && playback.end_offset > offset
+        ? playback.end_offset
+        : offset + PROBE_BYTES;
+
+    function isSourceOpen() {
+      return !source.readyState || source.readyState === 'open';
+    }
+
+    // readyState 1 (HAVE_METADATA) can precede loadedmetadata setting currentTime.
+    function playbackTime() {
+      return video.readyState >= 2 || (video.readyState >= 1 && video.currentTime > 0)
+        ? video.currentTime
+        : startSec;
+    }
+
+    function waitForPlayback(ranges: TimeRanges, time: number) {
+      if (!ranges.length) return false;
+      const ahead = ranges.end(ranges.length - 1) - time;
+      const coversStart =
+        ranges.start(0) <= time ||
+        (time === 0 && startOffset === initBytes && ranges.start(0) < 0.25);
+      if (video.paused && coversStart && ahead > 0) {
+        // A paused seek only needs the frame at the target. Resume prefetch
+        // immediately on play, even at high playback speeds.
+        video.addEventListener('play', wake, { once: true, signal });
+        return true;
+      }
+      if (ahead <= Math.max(12, video.playbackRate * 5)) return false;
+      timer = window.setTimeout(wake, 500);
+      return true;
+    }
+
+    async function awaitMoreBytes() {
+      rec = await api.getRecording(id, undefined, signal);
+      if (!canContinue(rec)) return false;
+      onProgress(rec);
+      if (offset < rec.size_bytes) return true;
+      timer = window.setTimeout(wake, rec.status === 'recording' ? 750 : 0);
+      return false;
+    }
 
     // Each append or eviction schedules the next read via updateend. At
     // the live edge leave the last decoded frame displayed until more arrives.
     async function pump() {
-      if (signal.aborted) return;
-      const ranges = buffer.buffered;
-      const time = video.readyState ? video.currentTime : startSec;
-      if (ranges.length && ranges.start(0) < time - 45) {
-        buffer.remove(0, time - 25);
-        return;
-      }
-      if (offset >= rec.size_bytes && rec.status !== 'recording') {
-        source.endOfStream();
-        onComplete();
-        return;
-      }
-      const ahead = ranges.length ? ranges.end(ranges.length - 1) - time : 0;
-      if (ahead > (video.paused ? 3 : Math.max(12, video.playbackRate * 5))) {
-        timer = window.setTimeout(next, 500);
-        return;
-      }
-      if (offset >= rec.size_bytes) {
-        rec = await api.getRecording(id, undefined, signal);
-        if (!canContinue(rec)) return;
-        onProgress(rec);
-        if (offset >= rec.size_bytes) {
-          timer = window.setTimeout(next, rec.status === 'recording' ? 750 : 0);
+      if (signal.aborted || busy || buffer.updating || !isSourceOpen()) return;
+      busy = true;
+      try {
+        const ranges = buffer.buffered;
+        const time = playbackTime();
+        if (ranges.length && ranges.start(0) < time - 45) {
+          buffer.remove(0, time - 25);
           return;
         }
+        if (offset >= rec.size_bytes && rec.status !== 'recording') {
+          if (isSourceOpen()) source.endOfStream();
+          if (growing) onComplete();
+          return;
+        }
+        if (waitForPlayback(ranges, time)) return;
+        if (offset >= rec.size_bytes && !(await awaitMoreBytes())) return;
+        const limit = offset === startOffset ? firstEnd : rec.size_bytes;
+        const end = Math.min(offset + CHUNK_BYTES, limit, rec.size_bytes);
+        const data = await read(offset, end);
+        if (signal.aborted || !isSourceOpen()) return;
+        offset = end;
+        buffer.appendBuffer(data);
+      } finally {
+        busy = false;
       }
-      const end = Math.min(offset + CHUNK_BYTES, rec.size_bytes);
-      const data = await read(offset, end);
-      if (signal.aborted) return;
-      offset = end;
-      buffer.appendBuffer(data);
     }
 
     function next() {
       pump().catch(fallback);
     }
 
+    function wake() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      next();
+    }
+
     buffer.addEventListener('error', fallback, { signal });
     buffer.addEventListener('updateend', next, { signal });
-    const init = await read(0, playback.init_bytes);
+    video.addEventListener('seeking', wake, { signal });
+    video.addEventListener('ratechange', wake, { signal });
+    const init = playback.init_data
+      ? Uint8Array.from(atob(playback.init_data), (char) => char.charCodeAt(0)).buffer
+      : await read(0, playback.init_bytes);
+    if (init.byteLength !== playback.init_bytes) return fallback();
     if (!signal.aborted) buffer.appendBuffer(init);
   }
 

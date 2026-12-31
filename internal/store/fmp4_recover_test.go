@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ghoti-cat/owl/internal/media/fmp4"
 )
 
 // makeMP4Box wraps payload in a standard 32-bit ISO BMFF box header.
@@ -192,7 +195,7 @@ type faultingFMP4Reader struct {
 }
 
 func (r faultingFMP4Reader) ReadAt(buf []byte, offset int64) (int, error) {
-	if offset == r.failAt {
+	if offset <= r.failAt && r.failAt < offset+int64(len(buf)) {
 		return 0, syscall.EIO
 	}
 	return r.Reader.ReadAt(buf, offset)
@@ -423,7 +426,7 @@ func TestInspectAndRepairFMP4(t *testing.T) {
 				t.Fatalf("write fixture: %v", err)
 			}
 
-			gotSize, gotDur, gotFrags, err := inspectAndRepairFMP4(path)
+			gotSize, gotDur, gotFrags, _, err := inspectAndRepairFMP4(path)
 			if err != nil {
 				t.Fatalf("inspectAndRepairFMP4: %v", err)
 			}
@@ -571,5 +574,177 @@ func TestRecoverInterruptedRecordingsTruncatesTailsAndRejectsStubs(t *testing.T)
 	}
 	if total != 1 || len(jobs) != 1 || jobs[0].RecordingID != recTorn.ID || jobs[0].SizeBytes != int64(len(validPayload)) {
 		t.Fatalf("expected exactly 1 backup job for repaired segment (0 for stub), got total=%d jobs=%+v", total, jobs)
+	}
+}
+
+type readCountReader struct {
+	io.ReaderAt
+	calls int
+}
+
+func (r *readCountReader) ReadAt(p []byte, off int64) (int, error) {
+	r.calls++
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+func TestRecoverInterruptedRecordingsBuildsSeekIndexAndMinimizesReads(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	dir := t.TempDir()
+
+	cam, err := st.CreateCamera(ctx, CameraInput{
+		Name:     "Yard",
+		Protocol: ProtocolRTSP,
+		Mode:     ModeContinuous,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal valid H.264 Baseline SPS/PPS (same geometry as fmp4 muxer tests).
+	sps := []byte{0x67, 0x42, 0xC0, 0x1E, 0xD9, 0x01, 0x41, 0xFB, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x01, 0x40, 0xF1, 0x62, 0xE4, 0x80}
+	pps := []byte{0x68, 0xCE, 0x3C, 0x80}
+	initSeg, err := fmp4.BuildInitSegment([]fmp4.TrackConfig{
+		{Codec: fmp4.CodecH264, SPS: sps, PPS: pps},
+		{Codec: fmp4.CodecAAC},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := bytes.Clone(initSeg)
+	var keyframeOffsets []int64
+	for i := range 6 {
+		afrag, err := fmp4.BuildAudioFragment(uint32(i*2+1), 2, uint64(i)*48000, []fmp4.AudioSample{{Duration: 48000, Data: []byte{1, 2, 3}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = append(payload, afrag...)
+		if i%2 == 0 {
+			keyframeOffsets = append(keyframeOffsets, int64(len(payload)))
+		}
+		vfrag, err := fmp4.BuildVideoFragment(uint32(i*2+2), 1, uint64(i)*fmp4.VideoTimescale, []fmp4.VideoSample{
+			{IsKeyframe: i%2 == 0, Duration90k: 45000, DataAVCC: []byte{0, 0, 0, 2, 0x65, 0x01}},
+			{IsKeyframe: false, Duration90k: 45000, DataAVCC: []byte{0, 0, 0, 2, 0x41, 0x02}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = append(payload, vfrag...)
+	}
+
+	// Verify single-ReadAt moof scanning keeps pread syscalls <= 3 per fragment
+	// (header + moof payload + mdat header) instead of ~10 per moof.
+	rc := &readCountReader{ReaderAt: bytes.NewReader(payload)}
+	scanState, err := scanFMP4Boxes(rc, int64(len(payload)))
+	if err != nil {
+		t.Fatalf("scanFMP4Boxes: %v", err)
+	}
+	if len(scanState.keyframes) != len(keyframeOffsets) {
+		t.Fatalf("scanned %d keyframes, want %d", len(scanState.keyframes), len(keyframeOffsets))
+	}
+	for i, want := range keyframeOffsets {
+		if scanState.keyframes[i].Offset != want {
+			t.Fatalf("keyframe[%d] offset = %d, want %d", i, scanState.keyframes[i].Offset, want)
+		}
+	}
+	// 12 fragments (6 audio + 6 video) * 3 reads + 3 for ftyp/moov = 39 max.
+	if rc.calls > 42 {
+		t.Fatalf("too many ReadAt calls during scan: %d", rc.calls)
+	}
+
+	// Append torn trailing bytes and recover via store.
+	recPath := filepath.Join(dir, "recovered.mp4")
+	if err := os.WriteFile(recPath, append(bytes.Clone(payload), []byte{0, 0, 1, 0, 'm', 'o', 'o', 'f'}...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.CreateRecordingSegment(ctx, Recording{
+		CameraID:   cam.ID,
+		Path:       recPath,
+		VideoCodec: "h264",
+		AudioCodec: "aac",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, corrupted, err := st.RecoverInterruptedRecordings(ctx)
+	if err != nil || recovered != 1 || corrupted != 0 {
+		t.Fatalf("RecoverInterruptedRecordings: recovered=%d corrupted=%d err=%v", recovered, corrupted, err)
+	}
+	idx, err := st.RecordingSeekIndex(ctx, rec.ID)
+	if err != nil || len(idx) == 0 {
+		t.Fatalf("expected persisted seek index after recovery, len=%d err=%v", len(idx), err)
+	}
+	wantIdx := fmp4.MarshalSeekIndex(initSeg, "avc1.42C01E, mp4a.40.2", []fmp4.SeekKeyframe{
+		{TimeMS: 0, Offset: keyframeOffsets[0]},
+		{TimeMS: 2000, Offset: keyframeOffsets[1]},
+		{TimeMS: 4000, Offset: keyframeOffsets[2]},
+	})
+	if !bytes.Equal(idx, wantIdx) {
+		t.Fatalf("recovered seek index mismatch: got %x, want %x", idx, wantIdx)
+	}
+}
+
+func TestListRecordingStorageRootsCacheInvalidation(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	cam, err := st.CreateCamera(ctx, CameraInput{Name: "Gate", Protocol: ProtocolRTSP, Mode: ModeContinuous})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots) != 0 {
+		t.Fatalf("initial roots = %v, err=%v", roots, err)
+	}
+
+	rootA := filepath.Join(t.TempDir(), "diskA")
+	rootB := filepath.Join(t.TempDir(), "diskB")
+	recA, err := st.CreateRecordingSegment(ctx, Recording{
+		CameraID: cam.ID,
+		Path:     filepath.Join(rootA, cam.ID, "2026-12-31", "100000_aaaaaaaa.mp4"),
+		Status:   RecordingCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err = st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots) != 1 || roots[0] != rootA {
+		t.Fatalf("after create A: roots = %v, err=%v", roots, err)
+	}
+	// Mutating returned slice must not corrupt cache.
+	roots[0] = "/mutated"
+	roots2, err := st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots2) != 1 || roots2[0] != rootA {
+		t.Fatalf("cached roots corrupted: %v, err=%v", roots2, err)
+	}
+
+	recB, err := st.CreateRecordingSegment(ctx, Recording{
+		CameraID: cam.ID,
+		Path:     filepath.Join(rootB, cam.ID, "2026-12-31", "101500_bbbbbbbb.mp4"),
+		Status:   RecordingCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err = st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots) != 2 {
+		t.Fatalf("after create B: roots = %v, err=%v", roots, err)
+	}
+
+	if _, err := st.DeleteRecording(ctx, recA.ID); err != nil {
+		t.Fatal(err)
+	}
+	roots, err = st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots) != 1 || roots[0] != rootB {
+		t.Fatalf("after delete A: roots = %v, err=%v", roots, err)
+	}
+
+	if _, _, _, err := st.EvictRecordingWithEvents(ctx, recB.ID); err != nil {
+		t.Fatal(err)
+	}
+	roots, err = st.ListRecordingStorageRoots(ctx)
+	if err != nil || len(roots) != 0 {
+		t.Fatalf("after evict B: roots = %v, err=%v", roots, err)
 	}
 }

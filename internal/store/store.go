@@ -120,6 +120,11 @@ CREATE TABLE IF NOT EXISTS recordings (
 CREATE INDEX IF NOT EXISTS recordings_camera_started ON recordings(camera_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS recordings_status_started ON recordings(status, started_at ASC);
 
+CREATE TABLE IF NOT EXISTS recording_playback (
+	recording_id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+	seek_index   BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
 	id              TEXT PRIMARY KEY,
 	camera_id       TEXT NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,
@@ -133,6 +138,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_camera_occurred ON events(camera_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS events_occurred ON events(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS events_recording ON events(recording_id) WHERE recording_id != '';
 
 CREATE TABLE IF NOT EXISTS backup_targets (
 	id                TEXT PRIMARY KEY,
@@ -268,6 +274,31 @@ type Store struct {
 
 	keyUsed     *touchCache
 	sessionSeen *touchCache
+
+	storageRootsMu    sync.Mutex
+	storageRootsGen   uint64
+	storageRootsValid bool
+	storageRoots      []string
+}
+
+func (s *Store) invalidateStorageRoots() {
+	s.storageRootsMu.Lock()
+	s.storageRootsGen++
+	s.storageRootsValid = false
+	s.storageRoots = nil
+	s.storageRootsMu.Unlock()
+}
+
+func resolveCameraID(ctx context.Context, q querier, ref string) (string, bool, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT id FROM cameras WHERE id = ? OR slug = ? LIMIT 1`, ref, ref).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
 }
 
 // querier is implemented by *sql.DB and *sql.Tx.

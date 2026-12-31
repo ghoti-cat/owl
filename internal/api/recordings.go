@@ -15,6 +15,7 @@ import (
 	"github.com/ghoti-cat/owl/internal/detector"
 	"github.com/ghoti-cat/owl/internal/fsutil"
 	"github.com/ghoti-cat/owl/internal/media"
+	"github.com/ghoti-cat/owl/internal/media/fmp4"
 	"github.com/ghoti-cat/owl/internal/store"
 	"github.com/ghoti-cat/owl/internal/telemetry"
 )
@@ -66,8 +67,46 @@ type storagePruneResponse struct {
 
 type recordingPlaybackDTO struct {
 	InitBytes int64  `json:"init_bytes"`
+	InitData  []byte `json:"init_data"`
+	EndOffset int64  `json:"end_offset,omitempty"`
 	Offset    int64  `json:"offset"`
 	MimeCodec string `json:"mime_codec"`
+}
+
+type cachedRecordingInit struct {
+	sizeBytes int64
+	init      fmp4.RecordingInit
+}
+
+func (s *Server) getCachedRecordingInit(id string, sizeBytes int64) (fmp4.RecordingInit, bool) {
+	if s.recordingInitCache == nil {
+		return fmp4.RecordingInit{}, false
+	}
+	s.recordingInitMu.Lock()
+	entry, ok := s.recordingInitCache.Get(id)
+	s.recordingInitMu.Unlock()
+	if !ok || entry.sizeBytes != sizeBytes {
+		return fmp4.RecordingInit{}, false
+	}
+	return entry.init, true
+}
+
+func (s *Server) putCachedRecordingInit(id string, sizeBytes int64, init fmp4.RecordingInit) {
+	if s.recordingInitCache == nil {
+		return
+	}
+	s.recordingInitMu.Lock()
+	s.recordingInitCache.Add(id, cachedRecordingInit{sizeBytes: sizeBytes, init: init})
+	s.recordingInitMu.Unlock()
+}
+
+func (s *Server) forgetCachedRecordingInit(id string) {
+	if s.recordingInitCache == nil {
+		return
+	}
+	s.recordingInitMu.Lock()
+	s.recordingInitCache.Remove(id)
+	s.recordingInitMu.Unlock()
 }
 
 type eventDTO struct {
@@ -297,6 +336,7 @@ func (s *Server) PruneStorage(ctx context.Context) (deletedSegments int, reclaim
 			}
 			return deletedSegments, reclaimedBytes, delErr
 		}
+		s.forgetCachedRecordingInit(rec.ID)
 		s.removeContainedSnapshots(snapshotPaths)
 		deletedSegments++
 		reclaimedBytes += removed.SizeBytes
@@ -396,15 +436,12 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request, _ au
 	}
 
 	var playback *recordingPlaybackDTO
-	if rec.Status == store.RecordingActive && s.hub != nil {
-		if info, ok := s.hub.RecordingPlayback(rec.CameraID, rec.ID, atMS); ok {
-			// Return the byte range and its bounds from the same recorder snapshot.
-			rec.DurationMS, rec.SizeBytes = info.DurationMS, info.SizeBytes
-			playback = &recordingPlaybackDTO{
-				InitBytes: info.InitBytes,
-				Offset:    info.Offset,
-				MimeCodec: info.MimeCodec,
-			}
+	if info, ok := s.recordingPlayback(r.Context(), rec, atMS); ok {
+		// Return the byte range and its bounds from the same recorder snapshot.
+		rec.DurationMS, rec.SizeBytes = info.DurationMS, info.SizeBytes
+		playback = &recordingPlaybackDTO{
+			InitBytes: int64(len(info.InitData)), InitData: info.InitData,
+			Offset: info.Offset, EndOffset: info.EndOffset, MimeCodec: info.MimeCodec,
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -412,6 +449,55 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request, _ au
 		Playback *recordingPlaybackDTO `json:"playback,omitempty"`
 	}{rec, playback})
 	return nil
+}
+
+func (s *Server) recordingPlayback(ctx context.Context, rec store.Recording, atMS int64) (media.RecordingPlaybackInfo, bool) {
+	if rec.Status == store.RecordingActive && s.hub != nil {
+		return s.hub.RecordingPlayback(rec.CameraID, rec.ID, atMS)
+	}
+	if rec.Status != store.RecordingCompleted || rec.SizeBytes <= 0 || rec.DurationMS <= 0 {
+		return media.RecordingPlaybackInfo{}, false
+	}
+
+	index, err := s.store.RecordingSeekIndex(ctx, rec.ID)
+	if err != nil {
+		return media.RecordingPlaybackInfo{}, false
+	}
+	if info, ok := media.PlaybackFromIndex(index, atMS, rec.DurationMS, rec.SizeBytes, rec.AudioCodec != ""); ok {
+		return info, true
+	}
+
+	// Older and recovered recordings have no catalog index. Probe only near
+	// the requested time, using the same path checks as the stream endpoint.
+	path, err := s.resolveRecordingPath(ctx, rec)
+	if err != nil {
+		return media.RecordingPlaybackInfo{}, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return media.RecordingPlaybackInfo{}, false
+	}
+	defer func() { _ = f.Close() }()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() != rec.SizeBytes {
+		return media.RecordingPlaybackInfo{}, false
+	}
+	var (
+		res fmp4.SeekResult
+		ok  bool
+	)
+	if cached, hit := s.getCachedRecordingInit(rec.ID, rec.SizeBytes); hit {
+		res, ok = fmp4.SeekRecordingWithInit(ctx, f, rec.SizeBytes, rec.DurationMS, atMS, cached)
+	} else {
+		res, ok = fmp4.SeekRecording(ctx, f, rec.SizeBytes, rec.DurationMS, atMS)
+		if ok {
+			s.putCachedRecordingInit(rec.ID, rec.SizeBytes, res.Init)
+		}
+	}
+	return media.RecordingPlaybackInfo{
+		InitData: res.Init.Data, MimeCodec: res.Init.MimeCodec, Offset: res.Offset, EndOffset: res.EndOffset,
+		DurationMS: rec.DurationMS, SizeBytes: rec.SizeBytes,
+	}, ok
 }
 
 func (s *Server) handleStreamRecording(w http.ResponseWriter, r *http.Request) error {
@@ -460,6 +546,7 @@ func (s *Server) handleDeleteRecording(w http.ResponseWriter, r *http.Request, i
 	} else if rmErr := os.Remove(safePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 		s.logger.Warn("remove recording file failed", "recording_id", removed.ID, "path", safePath, "error", rmErr)
 	}
+	s.forgetCachedRecordingInit(removed.ID)
 	s.removeContainedSnapshots(snapshotPaths)
 	s.NotifyUpdate(TopicRecordings, TopicStorage, TopicOverview, TopicEvents)
 	s.auditLog(ctx, id.principal, "recording.delete", "recording", removed.ID, "succeeded", filepath.Base(removed.Path))
@@ -568,18 +655,24 @@ func (s *Server) handleEventSnapshot(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return forbidden("event snapshot path is outside configured snapshots directory")
 	}
-	data, err := os.ReadFile(safePath)
+	f, err := os.Open(safePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return notFound("event snapshot file not found")
 		}
 		return err
 	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return notFound("event snapshot file not found")
+	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	http.ServeContent(w, r, filepath.Base(safePath), info.ModTime(), f)
 	return nil
 }
 
@@ -658,6 +751,11 @@ func (s *Server) recordingRootsForPath(camStoragePath, recPath, cameraID string)
 }
 
 func (s *Server) resolveRecordingPath(ctx context.Context, rec store.Recording) (string, error) {
+	if dir := strings.TrimSpace(s.cfg.Storage.RecordingsDir); dir != "" {
+		if safe, err := fsutil.ResolveContainedPath(dir, rec.Path); err == nil {
+			return safe, nil
+		}
+	}
 	var camStoragePath string
 	if rec.CameraID != "" {
 		if cam, err := s.store.GetCamera(ctx, rec.CameraID); err == nil {

@@ -318,6 +318,120 @@ describe('recording day boundaries, pagination and event markers', () => {
   });
 });
 
+describe('recording timeline scrubbing', () => {
+  const midnight = new Date(2026, 11, 9).getTime();
+  const clip = recording('clip', midnight, 900_000);
+
+  function renderTimeline(segment = clip) {
+    const seek = vi.fn();
+    const start = vi.fn();
+    const end = vi.fn();
+    renderWithProviders(
+      <TestRecordingTimeline
+        dayStartMs={midnight}
+        tracks={[{ cameraId: 'cam-1', cameraName: 'Porch', recordings: [segment], events: [] }]}
+        playheadMs={midnight}
+        selectedRecordingIds={new Set()}
+        onSeekTimestamp={seek}
+        onScrubStart={start}
+        onScrubEnd={end}
+      />,
+    );
+    const surface = screen.getByTestId('recording-timeline-bar');
+    const slider = screen.getByRole('slider');
+    const rail = slider.closest('.MuiSlider-root')!;
+    for (const el of [surface, rail]) {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 50));
+    }
+    return { seek, start, end, surface, slider, rail };
+  }
+
+  function touch(target: Element, type: string, clientX: number) {
+    fireEvent(
+      target,
+      Object.assign(new MouseEvent(type, { bubbles: true, clientX }), {
+        pointerType: 'touch',
+        pointerId: 1,
+        isPrimary: true,
+      }),
+    );
+  }
+
+  it('previews a drag locally and seeks once on release even when a click follows', () => {
+    const { seek, start, end } = renderTimeline();
+    const button = screen.getByRole('button', { name: 'Play 00:00:00' });
+    touch(button, 'pointerdown', 1);
+    touch(button, 'pointermove', 2);
+    touch(button, 'pointermove', 3);
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('00:04:19');
+    expect(start).toHaveBeenCalledOnce();
+    expect(seek).not.toHaveBeenCalled();
+    touch(button, 'pointerup', 5);
+    fireEvent.click(button, { detail: 1, clientX: 5 });
+    expect(end).toHaveBeenCalledOnce();
+    expect(seek).toHaveBeenCalledExactlyOnceWith(midnight + 432_000);
+    fireEvent.click(button, { detail: 0 });
+    expect(seek).toHaveBeenLastCalledWith(midnight, clip);
+  });
+
+  it('restores the previous playhead if a touch is canceled or turns into a pinch', () => {
+    const { seek, end, surface } = renderTimeline();
+    touch(surface, 'pointerdown', 500);
+    touch(surface, 'pointercancel', 500);
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('00:00:00');
+    touch(surface, 'pointerdown', 250);
+    fireEvent.touchStart(surface, {
+      touches: [
+        { clientX: 250, clientY: 0 },
+        { clientX: 500, clientY: 0 },
+      ],
+    });
+    touch(surface, 'pointerup', 250);
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(seek).not.toHaveBeenCalled();
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('00:00:00');
+  });
+
+  it.each([
+    [2_000, 61_999],
+    [900_000, 86_400],
+  ])('uses the bar position and keeps a tap inside a %i ms recording', (duration, expected) => {
+    const { seek, surface } = renderTimeline(recording('target', midnight + 60_000, duration));
+    const button = screen.getByRole('button', { name: 'Play 00:01:00' });
+    touch(button, 'pointerdown', 1);
+    touch(surface, 'pointerup', 1);
+    expect(seek).toHaveBeenCalledExactlyOnceWith(midnight + expected);
+  });
+
+  it('tolerates sub-pixel touch jitter when tapping a narrow recording', () => {
+    const { seek, surface } = renderTimeline(recording('narrow', midnight + 60_000, 2_000));
+    const button = screen.getByRole('button', { name: 'Play 00:01:00' });
+    touch(button, 'pointerdown', 1);
+    touch(surface, 'pointermove', 2);
+    touch(surface, 'pointerup', 2);
+    expect(seek).toHaveBeenCalledExactlyOnceWith(midnight + 61_999);
+  });
+
+  it('commits slider drags once, ignores canceled gestures and seeks immediately by keyboard', () => {
+    const { seek, slider, rail } = renderTimeline();
+    fireEvent.mouseDown(rail, { clientX: 250 });
+    fireEvent.mouseMove(document, { clientX: 500, buttons: 1 });
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('12:00:00');
+    expect(seek).not.toHaveBeenCalled();
+    fireEvent.mouseUp(document, { clientX: 500 });
+    expect(seek).toHaveBeenCalledExactlyOnceWith(midnight + 43_200_000);
+    const changedTouches = [{ clientX: 750, clientY: 0, identifier: 1 }];
+    fireEvent.touchStart(rail, { changedTouches });
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('18:00:00');
+    fireEvent.touchCancel(rail, { changedTouches });
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('00:00:00');
+    expect(seek).toHaveBeenCalledOnce();
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(seek).toHaveBeenCalledTimes(2);
+    expect(seek).toHaveBeenLastCalledWith(midnight + 15_000);
+  });
+});
+
 describe('realtime SSE refresh, trackpad timeline zoom/pan, and MUI DatePicker', () => {
   const originalEventSource = window.EventSource;
   const originalMediaSource = window.MediaSource;

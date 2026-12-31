@@ -1,7 +1,7 @@
 import { alpha } from '@mui/material/styles';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { api } from '../api/client';
 import type {
   BackupTarget,
@@ -802,8 +802,14 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
         pointerId: 1,
         pointerType: 'mouse',
       });
-    fireEvent(bar, makePointer('pointerdown', 500));
-    fireEvent(bar, makePointer('pointermove', 500));
+    fireEvent(bar, makePointer('pointerdown', 335));
+    fireEvent(bar, makePointer('pointermove', 338));
+    fireEvent(bar, makePointer('pointermove', 375));
+    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('09:00:00');
+    videos.forEach((video) => {
+      expect(video).toBeInTheDocument();
+      expect(video.currentTime).toBe(0);
+    });
     fireEvent(bar, makePointer('pointerup', 500));
 
     expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('12:00:00');
@@ -1189,38 +1195,76 @@ describe('v3 dashboard gauges, NVR layouts, sync playback, overrides, and event 
     },
   );
 
-  it('hands the clock to a surviving camera when the primary file is shorter than its metadata', async () => {
-    const user = renderRecordingPlayer(
-      [playerSegment(1, 'short'), playerSegment(1, 'after-gap', 20)],
-      [playerSegment(2, 'continuing', -1)],
+  function stubRecordingMse() {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    vi.stubGlobal('MediaSource', class extends EventTarget {});
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static readonly createObjectURL = () => 'blob:recording';
+        static readonly revokeObjectURL = vi.fn();
+      },
     );
-    const first = await screen.findByTestId('sync-player-tile-cam-1');
-    await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
-    const second = await screen.findByTestId('sync-player-tile-cam-2');
-    const primary = first.querySelector('video')!;
-    const peer = second.querySelector('video')!;
-    loadVideo(primary, 120);
-    loadVideo(peer, 900);
+  }
 
-    // Camera 2 started one minute earlier, so its media clock is already at 03:00.
-    peer.currentTime = 180;
-    primary.currentTime = 119.9;
-    fireEvent.timeUpdate(primary);
-    finishVideo(primary);
-    expect(second.querySelector('video')).toBe(peer);
-    expect(peer.currentTime).toBe(180);
-    peer.currentTime = 181.25;
-    fireEvent.timeUpdate(peer);
-    expect(first).toHaveTextContent('No recording at 08:02:01');
-    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:02:01');
-    expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
-
-    // Once all cameras are out of footage, skip the gap from 08:14 to 08:20.
-    finishVideo(peer);
-    expect(first.querySelector('video')?.src).toContain('/recordings/after-gap/stream');
-    expect(second).toHaveTextContent('No recording at 08:20:00');
-    expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:20:00');
+  it('retries native playback if the browser rejects MSE startup', async () => {
+    stubRecordingMse();
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockRejectedValueOnce(new DOMException('Decode error', 'NotSupportedError'));
+    renderRecordingPlayer();
+    const tile = await screen.findByTestId('sync-player-tile-cam-1');
+    await waitFor(() =>
+      expect(tile.querySelector('video')?.src).toContain('/recordings/rec-c1-1/stream'),
+    );
+    expect(play).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['native', 'MSE'])(
+    'hands the clock to a surviving camera when the %s file is shorter than its metadata',
+    async (mode) => {
+      if (mode === 'MSE') stubRecordingMse();
+      const user = renderRecordingPlayer(
+        [playerSegment(1, 'short'), playerSegment(1, 'after-gap', 20)],
+        [playerSegment(2, 'continuing', -1)],
+      );
+      const first = await screen.findByTestId('sync-player-tile-cam-1');
+      await user.click(screen.getByRole('button', { name: 'Add Camera 2 to 2×2 sync' }));
+      const second = await screen.findByTestId('sync-player-tile-cam-2');
+      const primary = first.querySelector('video')!;
+      const peer = second.querySelector('video')!;
+      if (mode === 'MSE') {
+        loadVideo(primary, 900);
+        Object.defineProperty(primary, 'duration', { configurable: true, value: 120 });
+        fireEvent.durationChange(primary);
+      } else {
+        loadVideo(primary, 120);
+      }
+      loadVideo(peer, 900);
+
+      // Camera 2 started one minute earlier, so its media clock is already at 03:00.
+      peer.currentTime = 180;
+      primary.currentTime = 119.9;
+      fireEvent.timeUpdate(primary);
+      finishVideo(primary);
+      expect(second.querySelector('video')).toBe(peer);
+      expect(peer.currentTime).toBe(180);
+      peer.currentTime = 181.25;
+      fireEvent.timeUpdate(peer);
+      expect(first).toHaveTextContent('No recording at 08:02:01');
+      expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:02:01');
+      expect(screen.getByRole('button', { name: 'Pause playback' })).toBeEnabled();
+
+      // Once all cameras are out of footage, skip the gap from 08:14 to 08:20.
+      finishVideo(peer);
+      expect(first.querySelector('video')?.src).toContain(
+        mode === 'MSE' ? 'blob:recording' : '/recordings/after-gap/stream',
+      );
+      expect(second).toHaveTextContent('No recording at 08:20:00');
+      expect(screen.getByTestId('timeline-playhead-badge')).toHaveTextContent('08:20:00');
+    },
+  );
 
   it('stops at the actual duration with auto-next disabled until the shared control resumes', async () => {
     const user = renderRecordingPlayer([
