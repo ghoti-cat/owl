@@ -39,8 +39,10 @@ type relayStreamEntry struct {
 	videoMedia *description.Media
 	audioMedia *description.Media
 
-	mu  sync.Mutex // serializes live writes with the initial PLAY burst
-	gop relayGOP
+	mu    sync.Mutex // serializes live writes with the initial PLAY burst
+	gop   relayGOP
+	video relayTimeline
+	audio relayTimeline
 }
 
 type relayConnState struct {
@@ -286,11 +288,13 @@ func (r *RelayServer) PushRTP(streamPath string, channel uint8, rawRTP []byte) {
 	}
 }
 
-// ResetGOP discards packets from a disconnected source without dropping readers.
-func (r *RelayServer) ResetGOP(streamPath string) {
+// SourceDisconnected keeps active readers when the next source has the same SDP.
+func (r *RelayServer) SourceDisconnected(streamPath string) {
 	if e := r.streamEntry(streamPath); e != nil {
 		e.mu.Lock()
 		e.gop.reset()
+		e.video.restart = true
+		e.audio.restart = true
 		e.mu.Unlock()
 	}
 }

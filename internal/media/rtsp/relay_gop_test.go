@@ -17,6 +17,32 @@ import (
 	"github.com/pion/rtp"
 )
 
+func TestRelayTimelineReconnect(t *testing.T) {
+	now := time.Unix(100, 0)
+	var video, audio relayTimeline
+	check := func(track *relayTimeline, rate int, seq uint16, ts uint32, wantSeq uint16, wantTS uint32) {
+		t.Helper()
+		pkt := rtp.Packet{SequenceNumber: seq, Timestamp: ts}
+		track.translate(&pkt, now, rate)
+		if pkt.SequenceNumber != wantSeq || pkt.Timestamp != wantTS {
+			t.Fatalf("got seq=%d ts=%d, want seq=%d ts=%d", pkt.SequenceNumber, pkt.Timestamp, wantSeq, wantTS)
+		}
+	}
+	check(&video, 90000, 65534, 0xfffff000, 65534, 0xfffff000)
+	check(&audio, 16000, 10, 1800, 10, 1800)
+	video.restart, audio.restart = true, true
+	now = now.Add(100 * time.Millisecond)
+	check(&video, 90000, 78, 1000, 65535, 4904)
+	check(&video, 90000, 79, 1000, 0, 4904)  // same access unit
+	check(&video, 90000, 81, 7000, 2, 10904) // preserve upstream loss
+	check(&video, 90000, 82, 4000, 3, 7904)  // reordered PTS
+	now = now.Add(25 * time.Millisecond)
+	check(&audio, 16000, 65535, 0, 11, 3800)
+	check(&audio, 16000, 0, 1024, 12, 4824)
+	audio.restart = true
+	check(&audio, 16000, 1, 0, 13, 4825) // no measurable delay
+}
+
 func TestRelayGOPBoundaries(t *testing.T) {
 	var g relayGOP
 	video := &description.Media{Type: description.MediaTypeVideo}

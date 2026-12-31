@@ -838,7 +838,7 @@ func (p *streamPipeline) beginSession() {
 
 func (p *streamPipeline) endSession() []byte {
 	for _, path := range p.relayPaths {
-		p.relay.ResetGOP(path)
+		p.relay.SourceDisconnected(path)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -988,9 +988,10 @@ type rtspVideoSession struct {
 	h264RelayPkt    *rtsp.H264Packetizer
 	h265RelayPkt    *rtsp.H265Packetizer
 	pending         []rtsp.RTPPacket
+	seqOffset       uint16
+	lastPictureTS   uint32
+	hasPicture      bool
 	partial         bool
-	hasPendingTS    bool
-	pendingTS       uint32
 }
 
 func newRTSPVideoSession(p *streamPipeline, sessionName string, vt, relayAudio *rtsp.MediaTrack) *rtspVideoSession {
@@ -1051,54 +1052,86 @@ func (s *rtspVideoSession) packetizeSanitized(au rtsp.AccessUnit, ts uint32) {
 		}
 		pkts = s.h264RelayPkt.Packetize(nalus, uint64(ts))
 	}
+	if len(pkts) == 0 {
+		return
+	}
+	// Replace exactly this source packet range. A repaired frame may take a
+	// different number of packets, so shift subsequent raw packets as well.
+	start := s.pending[0].SequenceNumber + s.seqOffset
+	for i := range pkts {
+		pkts[i].SetSequenceNumber(start + uint16(i))
+	}
+	s.seqOffset += uint16(len(pkts) - len(s.pending))
 	s.p.pushRelayVideo(pkts, au.IsKeyframe)
 }
 
-func (s *rtspVideoSession) onPacket(ctx context.Context, pkt rtsp.RTPPacket) {
-	tsChanged := s.hasPendingTS && pkt.Timestamp != s.pendingTS
-	frameTS := pkt.Timestamp
-	if tsChanged {
-		frameTS = s.pendingTS
-	} else {
-		s.pending = append(s.pending, pkt)
-		s.pendingTS = pkt.Timestamp
-		s.hasPendingTS = true
+func (s *rtspVideoSession) forwardPending(keyframe bool) {
+	if s.seqOffset != 0 {
+		for i := range s.pending {
+			s.pending[i].SetSequenceNumber(s.pending[i].SequenceNumber + s.seqOffset)
+		}
 	}
+	s.p.pushRelayVideo(s.pending, keyframe)
+}
 
+func (s *rtspVideoSession) onPacket(ctx context.Context, pkt rtsp.RTPPacket) {
+	// Keep one unmarked packet until the next header tells us whether it
+	// ends the frame. Depacketization and relay must agree on the boundary
+	// even when the next timestamp starts with an unfinished FU.
+	if n := len(s.pending); n > 0 {
+		if prev := &s.pending[n-1]; prev.Timestamp != pkt.Timestamp {
+			prev.SetMarker(true)
+		}
+		s.consumePending(ctx)
+	}
+	// An early marker cannot end a fragmented NALU. A timestamp change
+	// will still close the group if the final fragment never arrives.
+	if pkt.Marker && pkt.FragmentContinues(s.h265Dep != nil) {
+		pkt.SetMarker(false)
+	}
+	s.pending = append(s.pending, pkt)
+	if pkt.Marker {
+		s.consumePending(ctx)
+	}
+}
+
+func (s *rtspVideoSession) consumePending(ctx context.Context) {
+	pkt := s.pending[len(s.pending)-1]
 	var aus []rtsp.AccessUnit
+	var metadata rtsp.VideoMetadata
 	if s.h265Dep != nil {
-		aus = s.h265Dep.Push(pkt)
+		aus, metadata = s.h265Dep.PushForRelay(pkt)
 		s.maybeRepublishSDP(s.h265Dep.VPS(), s.h265Dep.SPS(), s.h265Dep.PPS())
 	} else {
-		aus = s.h264Dep.Push(pkt)
+		aus, metadata = s.h264Dep.PushForRelay(pkt)
 	}
 
+	if !pkt.Marker && len(s.pending) < maxPendingRelayPackets {
+		return
+	}
+	// FFmpeg assigns a separately marked trailing SEI's timestamp to
+	// the next picture. Omit only that group and close its sequence range.
+	// A prefix SEI following separately marked parameter sets must survive.
+	if metadata == rtsp.SuppressedSEI && s.hasPicture && pkt.Timestamp == s.lastPictureTS && !s.partial {
+		s.seqOffset -= uint16(len(s.pending))
+	} else if len(aus) == 0 && (!pkt.Marker || metadata != rtsp.NoVideoMetadata) {
+		s.forwardPending(false)
+	}
 	for _, au := range aus {
+		s.hasPicture, s.lastPictureTS = true, pkt.Timestamp
 		s.maybeRepublishSDP(au.VPS, au.SPS, au.PPS)
-		if au.Sanitized {
-			s.packetizeSanitized(au, frameTS)
+		// Once a large frame's prefix has been sent, only forward its tail.
+		if au.Sanitized && !s.partial {
+			s.packetizeSanitized(au, pkt.Timestamp)
 		} else {
-			s.p.pushRelayVideo(s.pending, au.IsKeyframe && !s.partial)
+			s.forwardPending(au.IsKeyframe && !s.partial)
 		}
 		s.p.handleAccessUnit(ctx, au)
 	}
 
-	if len(aus) > 0 || tsChanged {
-		clear(s.pending)
-		s.pending = s.pending[:0]
-		s.partial = false
-		s.hasPendingTS = tsChanged
-		if tsChanged {
-			s.pending = append(s.pending, pkt)
-			s.pendingTS = pkt.Timestamp
-		}
-	} else if len(s.pending) >= maxPendingRelayPackets {
-		// Keep forwarding unusually large frames, but never seed a GOP from a tail.
-		s.p.pushRelayVideo(s.pending, false)
-		clear(s.pending)
-		s.pending = s.pending[:0]
-		s.partial = true
-	}
+	clear(s.pending)
+	s.pending = s.pending[:0]
+	s.partial = !pkt.Marker
 }
 
 func ensureRelayKeyframeParams(au rtsp.AccessUnit) [][]byte {

@@ -29,6 +29,30 @@ type relayPacket struct {
 	ntp    time.Time
 }
 
+// gortsplib keeps the downstream SSRC across same-SDP reconnects. Translate
+// the new source's first packet, then preserve all source deltas, including
+// missing packets, reordered presentation timestamps and natural wraps.
+type relayTimeline struct {
+	lastSent           time.Time
+	lastTS, tsOffset   uint32
+	lastSeq, seqOffset uint16
+	restart            bool
+}
+
+func (t *relayTimeline) translate(pkt *rtp.Packet, now time.Time, rate int) {
+	if t.restart {
+		if !t.lastSent.IsZero() {
+			elapsed := max(int64(now.Sub(t.lastSent).Seconds()*float64(rate)), 1)
+			t.seqOffset = t.lastSeq + 1 - pkt.SequenceNumber
+			t.tsOffset = t.lastTS + uint32(elapsed) - pkt.Timestamp
+		}
+		t.restart = false
+	}
+	pkt.SequenceNumber += t.seqOffset
+	pkt.Timestamp += t.tsOffset
+	t.lastSent, t.lastSeq, t.lastTS = now, pkt.SequenceNumber, pkt.Timestamp
+}
+
 type relayGOP struct {
 	packets      []relayPacket
 	nextVideoSeq uint16
@@ -82,10 +106,17 @@ func (e *relayStreamEntry) writeRTP(media *description.Media, raw []byte, now ti
 	if !matched {
 		pkt.PayloadType = media.Formats[0].PayloadType()
 	}
+	timeline := &e.video
+	if media == e.audioMedia {
+		timeline = &e.audio
+	}
+	next := *timeline
+	next.translate(&pkt, now, media.Formats[0].ClockRate())
 	if err := e.stream.WritePacketRTPWithNTP(media, &pkt, now); err != nil {
 		e.gop.reset()
 		return
 	}
+	*timeline = next
 	e.gop.append(relayPacket{media, pkt, now}, keyframe)
 }
 

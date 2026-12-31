@@ -53,7 +53,8 @@ func buildAudioOnlyFFmpegArgs(inRate uint32, inCh uint16) []string {
 	}
 	return []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-fflags", "+nobuffer", "-probesize", "32", "-analyzeduration", "0",
+		// Keep the probe packet. Some FFmpeg versions discard its PCM samples with +nobuffer.
+		"-probesize", "32", "-analyzeduration", "0",
 		"-f", "s16be",
 		"-ar", strconv.FormatUint(uint64(inRate), 10),
 		"-ac", strconv.FormatUint(uint64(inCh), 10),

@@ -669,6 +669,80 @@ func TestClientReceivesG711AudioWithUnwrappedRTPTS(t *testing.T) {
 	}
 }
 
+func TestVideoDepacketizerEarlyFragmentMarker(t *testing.T) {
+	// Probing and transcoding use Push directly, without relay lookahead.
+	for _, tc := range []struct {
+		name      string
+		idr       []byte
+		packetize func([][]byte, uint64) []RTPPacket
+		push      func(RTPPacket) []AccessUnit
+	}{
+		{"H264", SyntheticH264IDR, NewH264Packetizer(96, 1, 32).Packetize, NewH264Depacketizer(SyntheticH264SPS, SyntheticH264PPS).Push},
+		{"H265", []byte{0x26, 1, 0xaf, 1, 2}, NewH265Packetizer(96, 1, 32).Packetize, NewH265Depacketizer(nil, nil, nil).Push},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nalu := append(bytes.Clone(tc.idr), bytes.Repeat([]byte{0x55}, 80)...)
+			packets := tc.packetize([][]byte{nalu}, 4500)
+			if len(packets) < 3 {
+				t.Fatal("expected multiple fragments")
+			}
+			var pictures []AccessUnit
+			for _, pkt := range packets {
+				pkt.Marker = true
+				pictures = append(pictures, tc.push(pkt)...)
+			}
+			if len(pictures) != 1 || !pictures[0].IsKeyframe || !bytes.Equal(pictures[0].DataAVCC, mustAVCC(t, nalu)) {
+				t.Fatalf("expected one complete keyframe, got %+v", pictures)
+			}
+		})
+	}
+}
+
+func TestH265RelayMetadata(t *testing.T) {
+	encoder := NewH265Packetizer(96, 1, 32)
+	dep := NewH265Depacketizer(nil, nil, nil)
+	vps := []byte{0x40, 1, 0x0c, 1}
+	sps := []byte{0x42, 1, 1, 1}
+	pps := []byte{0x44, 1, 0xc1, 0x72}
+	idr := []byte{0x26, 1, 0xaf, 1, 2}
+	suffix := append([]byte{40 << 1, 1, 5, 40}, bytes.Repeat([]byte{0x39}, 40)...)
+	suffix = append(suffix, 0x80)
+
+	check := func(packets []RTPPacket, pictures int, metadata VideoMetadata) {
+		t.Helper()
+		for i, pkt := range packets {
+			aus, got := dep.PushForRelay(pkt)
+			wantMetadata, wantPictures := NoVideoMetadata, 0
+			if i == len(packets)-1 {
+				wantMetadata, wantPictures = metadata, pictures
+			}
+			if got != wantMetadata || len(aus) != wantPictures {
+				t.Fatalf("packet %d: got %d pictures, metadata=%d", i, len(aus), got)
+			}
+		}
+	}
+	params := encoder.Packetize([][]byte{vps, sps, pps}, 3000)
+	if len(params) != 1 {
+		t.Fatal("expected a single aggregation packet")
+	}
+	check(params, 0, StandaloneMetadata)
+	check(encoder.Packetize([][]byte{vps, idr}, 3000), 1, NoVideoMetadata)
+	for range 2 {
+		check(encoder.Packetize([][]byte{suffix}, 3000), 0, SuppressedSEI)
+	}
+	// A truncated suffix must not be mistaken for a suppressed trailing SEI.
+	broken := encoder.Packetize([][]byte{suffix}, 6000)
+	if len(broken) < 2 {
+		t.Fatal("expected fragmented suffix")
+	}
+	broken[0].SetMarker(true)
+	check(broken[:1], 0, NoVideoMetadata)
+	check(encoder.Packetize([][]byte{idr}, 9000), 1, NoVideoMetadata)
+	if !bytes.Equal(dep.VPS(), vps) || !bytes.Equal(dep.SPS(), sps) || !bytes.Equal(dep.PPS(), pps) {
+		t.Fatal("missing parameter sets after recovery")
+	}
+}
+
 func TestAnnexBSanitizationAndSEIPreservation(t *testing.T) {
 	t.Run("h265_leading_start_codes_and_sei_preserved", func(t *testing.T) {
 		h265VPS := []byte{0x40, 0x01, 0x0C, 0x01}       // type 32

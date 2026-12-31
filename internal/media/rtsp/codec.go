@@ -5,7 +5,9 @@ package rtsp
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -36,6 +38,34 @@ type RTPPacket struct {
 	SSRC           uint32
 	Payload        []byte
 	Raw            []byte
+}
+
+// SetSequenceNumber updates a privately owned packet before relay fan-out.
+func (p *RTPPacket) SetSequenceNumber(seq uint16) {
+	p.SequenceNumber = seq
+	if len(p.Raw) >= 4 {
+		binary.BigEndian.PutUint16(p.Raw[2:4], seq)
+	}
+}
+
+// SetMarker keeps a corrected access-unit boundary in sync with the wire bytes.
+func (p *RTPPacket) SetMarker(marker bool) {
+	p.Marker = marker
+	if len(p.Raw) >= 2 {
+		p.Raw[1] &^= 0x80
+		if marker {
+			p.Raw[1] |= 0x80
+		}
+	}
+}
+
+// FragmentContinues checks the FU end bit, independent of the RTP marker.
+func (p RTPPacket) FragmentContinues(isH265 bool) bool {
+	b := p.Payload
+	if isH265 {
+		return len(b) >= 3 && h265.NALUType(b[0]>>1&63) == h265.NALUType_FragmentationUnit && b[2]&0x40 == 0
+	}
+	return len(b) >= 2 && h264.NALUType(b[0]&31) == h264.NALUTypeFUA && b[1]&0x40 == 0
 }
 
 func fromPionRTP(pkt *rtp.Packet) RTPPacket {
@@ -648,6 +678,60 @@ func isSEINALU(isH265 bool, nalu []byte) bool {
 	return h264.NALUType(nalu[0]&0x1F) == h264.NALUTypeSEI
 }
 
+// VideoMetadata describes a complete group with no picture to record.
+type VideoMetadata uint8
+
+const (
+	// NoVideoMetadata indicates a picture, incomplete group or rejected input.
+	NoVideoMetadata VideoMetadata = iota
+	// StandaloneMetadata includes parameter sets, delimiters and leading SEI.
+	StandaloneMetadata
+	// SuppressedSEI follows a non-SEI group at the same timestamp.
+	// That group can be either parameter sets or an actual picture.
+	SuppressedSEI
+)
+
+// gortsplib reports ErrMorePacketsNeeded even at a marker when it suppresses
+// a trailing SEI. An unfinished FU at that boundary instead means packet loss.
+// Reset only the packet assembler on errors, keeping parameters and timing.
+func videoDecodeError(pkt RTPPacket, err, needMore error, isH265 bool) (metadata VideoMetadata, reset bool) {
+	if !errors.Is(err, needMore) {
+		return NoVideoMetadata, true
+	}
+	if !pkt.Marker {
+		return NoVideoMetadata, false
+	}
+	if pkt.FragmentContinues(isH265) {
+		return NoVideoMetadata, true
+	}
+	return SuppressedSEI, false
+}
+
+// Classify the assembled NALUs so aggregated and fragmented metadata
+// have the same behavior as single-NAL packets.
+func videoMetadata(nalus [][]byte, isH265 bool) VideoMetadata {
+	for _, n := range nalus {
+		if len(n) < 2 {
+			return NoVideoMetadata
+		}
+		if isSEINALU(isH265, n) {
+			continue
+		}
+		if isH265 {
+			t := h265.NALUType((n[0] >> 1) & 0x3F)
+			if t < h265.NALUType_VPS_NUT || t > h265.NALUType_AUD_NUT {
+				return NoVideoMetadata
+			}
+		} else {
+			t := h264.NALUType(n[0] & 0x1F)
+			if t < h264.NALUTypeSPS || t > h264.NALUTypeAccessUnitDelimiter {
+				return NoVideoMetadata
+			}
+		}
+	}
+	return StandaloneMetadata
+}
+
 func stripLeadingAnnexB(b []byte) ([]byte, bool) {
 	stripped := false
 	for {
@@ -921,13 +1005,32 @@ func NewH264Depacketizer(sps, pps []byte) *H264Depacketizer {
 
 // Push feeds one RTP packet and returns zero or more assembled AccessUnits.
 func (d *H264Depacketizer) Push(pkt RTPPacket) []AccessUnit {
+	// A direct reader has no lookahead to confirm an early marker.
+	pkt.Marker = pkt.Marker && !pkt.FragmentContinues(false)
+	aus, _ := d.PushForRelay(pkt)
+	return aus
+}
+
+// PushForRelay accepts corrected markers and also reports complete metadata-only groups.
+func (d *H264Depacketizer) PushForRelay(pkt RTPPacket) ([]AccessUnit, VideoMetadata) {
 	nalus, err := d.dec.Decode(toPionRTP(pkt))
-	if err != nil || len(nalus) == 0 {
-		return nil
+	if err != nil {
+		metadata, reset := videoDecodeError(pkt, err, rtph264.ErrMorePacketsNeeded, false)
+		if reset {
+			d.dec = &rtph264.Decoder{PacketizationMode: 1}
+			_ = d.dec.Init()
+		}
+		return nil, metadata
 	}
 	cleaned, sanitized := sanitizeVideoNALUs(false, nalus)
 	if len(cleaned) == 0 {
-		return nil
+		return nil, NoVideoMetadata
+	}
+	if metadata := videoMetadata(cleaned, false); metadata != NoVideoMetadata {
+		for _, nalu := range cleaned {
+			classifyH264NALU(nalu, &d.sps, &d.pps, &d.width, &d.height)
+		}
+		return nil, metadata
 	}
 	ptsSigned := d.tsUnwrap.unwrap(pkt.Timestamp)
 	dtsSigned := ptsSigned
@@ -945,10 +1048,10 @@ func (d *H264Depacketizer) Push(pkt RTPPacket) []AccessUnit {
 	var unusedVPS []byte
 	au, _, ok := AssembleVideoAU(fmp4.CodecH264, cleaned, pts, dts, &unusedVPS, &d.sps, &d.pps, &d.width, &d.height)
 	if !ok {
-		return nil
+		return nil, NoVideoMetadata
 	}
 	au.Sanitized = au.Sanitized || sanitized
-	return []AccessUnit{au}
+	return []AccessUnit{au}, NoVideoMetadata
 }
 
 // H265Depacketizer reassembles H.265 RTP packets into AVCC AccessUnits with DTS extraction.
@@ -995,20 +1098,34 @@ func (d *H265Depacketizer) PPS() []byte { return bytes.Clone(d.pps) }
 
 // Push feeds one RTP packet and returns zero or more assembled AccessUnits.
 func (d *H265Depacketizer) Push(pkt RTPPacket) []AccessUnit {
+	// A direct reader has no lookahead to confirm an early marker.
+	pkt.Marker = pkt.Marker && !pkt.FragmentContinues(true)
+	aus, _ := d.PushForRelay(pkt)
+	return aus
+}
+
+// PushForRelay accepts corrected markers and also reports complete metadata-only groups.
+func (d *H265Depacketizer) PushForRelay(pkt RTPPacket) ([]AccessUnit, VideoMetadata) {
 	nalus, err := d.dec.Decode(toPionRTP(pkt))
-	if err != nil || len(nalus) == 0 {
-		return nil
+	if err != nil {
+		metadata, reset := videoDecodeError(pkt, err, rtph265.ErrMorePacketsNeeded, true)
+		if reset {
+			d.dec = &rtph265.Decoder{}
+			_ = d.dec.Init()
+		}
+		return nil, metadata
 	}
 	cleaned, sanitized := sanitizeVideoNALUs(true, nalus)
 	if len(cleaned) == 0 {
-		return nil
+		return nil, NoVideoMetadata
 	}
-	if !d.openGOP.allow(cleaned) {
-		// Still extract any parameter sets attached to the skipped leading RASL AU.
+	metadata := videoMetadata(cleaned, true)
+	if metadata != NoVideoMetadata || !d.openGOP.allow(cleaned) {
+		// Preserve parameter updates even on skipped leading RASL pictures.
 		for _, nalu := range cleaned {
 			classifyH265NALU(nalu, &d.vps, &d.sps, &d.pps, &d.width, &d.height)
 		}
-		return nil
+		return nil, metadata
 	}
 	ptsSigned := d.tsUnwrap.unwrap(pkt.Timestamp)
 	dtsSigned := ptsSigned
@@ -1022,10 +1139,10 @@ func (d *H265Depacketizer) Push(pkt RTPPacket) []AccessUnit {
 	pts, dts := shiftSignedTimestamps(ptsSigned, dtsSigned, &d.tsShift)
 	au, _, ok := AssembleVideoAU(fmp4.CodecH265, cleaned, pts, dts, &d.vps, &d.sps, &d.pps, &d.width, &d.height)
 	if !ok {
-		return nil
+		return nil, NoVideoMetadata
 	}
 	au.Sanitized = au.Sanitized || sanitized
-	return []AccessUnit{au}
+	return []AccessUnit{au}, NoVideoMetadata
 }
 
 func prependMissingH265Params(nalus [][]byte, vps, sps, pps []byte) [][]byte {

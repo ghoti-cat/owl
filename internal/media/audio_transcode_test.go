@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
@@ -115,6 +116,35 @@ func TestReadADTSStream(t *testing.T) {
 		if !bytes.Equal(au.Data, wantPayloads[i]) {
 			t.Errorf("frame[%d] Data = %x, want %x", i, au.Data, wantPayloads[i])
 		}
+	}
+}
+
+func TestAudioOnlyAACPreservesOpeningTone(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed on PATH")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run := func(input []byte, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, ffmpeg, args...)
+		cmd.Stdin = bytes.NewReader(input)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("ffmpeg %v: %v", args, err)
+		}
+		return out
+	}
+
+	// One 20 ms PCMU packet at 1 kHz, followed by silence for the rest of the second.
+	pcmu := bytes.Repeat([]byte{0xff}, 8000)
+	copy(pcmu, bytes.Repeat([]byte{0x9c, 0x9c, 0x9c, 0x9c, 0x1c, 0x1c, 0x1c, 0x1c}, 20))
+	aac := run(decodeG711ToPCM16BE(pcmu, true), buildAudioOnlyFFmpegArgs(8000, 1)...)
+	// Allow for AAC priming. Unsigned 8-bit PCM silence is 128.
+	opening := run(aac, "-v", "error", "-f", "aac", "-i", "pipe:0", "-t", "0.2", "-f", "u8", "pipe:1")
+	if len(opening) == 0 || slices.Max(opening) < 144 {
+		t.Fatal("opening tone lost during G.711 to AAC transcoding")
 	}
 }
 
